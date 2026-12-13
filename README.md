@@ -5,9 +5,9 @@
 ![AirControl](app/src/main/res/mipmap-xxxhdpi/ic_launcher.png)
 
 ## ✨ Features
-- **Simultaneous Dual-Hand Tracking:** MediaPipe Hand Landmarker (`numHands = 2`) with `MultiHandAssociator` temporal association, preserving per-hand `trackId`, handedness (`LEFT`/`RIGHT`), confidence, and 21-landmark skeletons simultaneously across frames with hand-crossing ambiguity protection.
+- **Primary-Hand Tracking (Stable Single-Hand Default):** MediaPipe Hand Landmarker (`numHands = 1`) with `MultiHandAssociator` temporal association that keeps primary-hand tracking steady across handedness-label flicker and lowers CPU/battery load.
 - **Binocular Gaze & Head-Pose Compensation:** MediaPipe Face Landmarker (`outputFacialTransformationMatrixes = true`) with rotation-aligned left/right iris extraction, binocular fusion, disagreement detection, and 9-point ridge-regressed personalized calibration reporting both pixel and visual-angle (degree) error.
-- **Hardware Delegate with Safe CPU Fallback:** Supports MediaPipe GPU delegate initialization with automatic `CPU_FALLBACK` on initialization or runtime pipeline error, reporting truthful delegate status (`UNINITIALIZED`, `GPU`, `CPU_FALLBACK`, `CPU`, `ERROR`).
+- **Safe CPU Default with Opt-In GPU + Crash Guard:** Runs MediaPipe on CPU by default for maximum cross-device stability, with opt-in GPU acceleration guarded by `GpuCrashGuard` and automatic `CPU_FALLBACK` (`UNINITIALIZED`, `GPU`, `CPU_FALLBACK`, `CPU`, `ERROR`).
 - **Dual-Hand Gesture Engine:** Pure Kotlin module with independent per-hand state machines, active-pinch pointer ownership locking, cross-hand discrete action arbitration (`180 ms`), static poses, dynamic swipes, and pinch click/drag.
 - **Low-Latency Cursor & Response Profiles:** Confidence-aware OneEuro filtering (`INSTANT`, `BALANCED`, `PRECISION`) with frame-gap velocity reset (`> 120 ms`), bounded latest-wins VSYNC transport, dwell-to-click, and blink-to-click.
 - **Gaze Safety:** Cursor visibility and action eligibility are separate. Monocular or binocular-disagreement frames keep the cursor visible for feedback but immediately cancel pending dwell progress and cannot authorize a click/action.
@@ -46,4 +46,4 @@
 - `docs/archive/` — historical audits
 
 ## 📄 License
-Private — see `docs/release-signing.md` for signing.
+MIT License — see `LICENSE`. See `docs/release-signing.md` for release signing.

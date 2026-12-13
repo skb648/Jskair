@@ -51,6 +51,9 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -382,22 +385,63 @@ fun HomeScreen(
 
             Spacer(modifier = Modifier.height(Dimens.spacing16))
 
-            // === Live Photon-to-Cursor Telemetry HUD & Response Profile Selector ===
-            LivePipelineTelemetryHud(
-                telemetry = liveTelemetry,
-                selectedProfile = preferences.cursorResponseProfile,
-                onSelectProfile = { profile ->
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    viewModel.updateCursorResponseProfile(profile)
-                },
-            )
+            // === Collapsible Pro HUD & Latency Arena (clean default Home screen) ===
+            var showDiagnostics by remember { mutableStateOf(false) }
+            Card(
+                onClick = { showDiagnostics = !showDiagnostics },
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                shape = RoundedCornerShape(Dimens.cardCornerRadius),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(Dimens.paddingMedium),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.home_diagnostics_toggle),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = stringResource(R.string.home_diagnostics_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Default.Tune,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
 
-            Spacer(modifier = Modifier.height(Dimens.spacing16))
-
-            // === Interactive Zero-Latency Reflex Arena ===
-            CursorLatencyArenaCard(
-                cursorState = cursorState,
-            )
+            AnimatedVisibility(
+                visible = showDiagnostics,
+                enter = fadeIn() + slideInVertically(),
+                exit = fadeOut() + slideOutVertically(),
+            ) {
+                Column {
+                    Spacer(modifier = Modifier.height(Dimens.spacing12))
+                    LivePipelineTelemetryHud(
+                        telemetry = liveTelemetry,
+                        selectedProfile = preferences.cursorResponseProfile,
+                        onSelectProfile = { profile ->
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            viewModel.updateCursorResponseProfile(profile)
+                        },
+                    )
+                    Spacer(modifier = Modifier.height(Dimens.spacing16))
+                    CursorLatencyArenaCard(
+                        cursorState = cursorState,
+                    )
+                }
+            }
 
             Spacer(modifier = Modifier.height(Dimens.spacing24))
 

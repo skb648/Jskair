@@ -71,6 +71,7 @@ private object PreferencesKeys {
     val PERSONALIZED_GAZE_CALIBRATION = stringPreferencesKey("personalized_gaze_calibration")
     val CURSOR_RESPONSE_PROFILE = stringPreferencesKey("cursor_response_profile")
     val GPU_ACCELERATION_ENABLED = booleanPreferencesKey("gpu_acceleration_enabled")
+    val GPU_DEFAULT_MIGRATED_V2 = booleanPreferencesKey("gpu_default_migrated_v2")
 }
 
 @Singleton
@@ -337,6 +338,7 @@ class SettingsRepositoryImpl @Inject constructor(
     override suspend fun updateGpuAccelerationEnabled(enabled: Boolean) {
         dataStore.edit { preferences ->
             preferences[PreferencesKeys.GPU_ACCELERATION_ENABLED] = enabled
+            preferences[PreferencesKeys.GPU_DEFAULT_MIGRATED_V2] = true
         }
         Timber.d("Updated gpuAccelerationEnabled: %b", enabled)
     }
@@ -492,9 +494,25 @@ class SettingsRepositoryImpl @Inject constructor(
         personalizedGazeCalibration = preferences[PreferencesKeys.PERSONALIZED_GAZE_CALIBRATION] ?: "",
         cursorResponseProfile = preferences[PreferencesKeys.CURSOR_RESPONSE_PROFILE]
             ?.let { stored -> runCatching { CursorResponseProfile.valueOf(stored) }.getOrNull() }
-            ?: CursorResponseProfile.INSTANT,
-        gpuAccelerationEnabled = preferences[PreferencesKeys.GPU_ACCELERATION_ENABLED] ?: true,
+            ?: CursorResponseProfile.BALANCED,
+        gpuAccelerationEnabled = resolveGpuAcceleration(preferences),
     )
+
+    private fun resolveGpuAcceleration(preferences: Preferences): Boolean {
+        val storedGpu = preferences[PreferencesKeys.GPU_ACCELERATION_ENABLED]
+        val migrated = preferences[PreferencesKeys.GPU_DEFAULT_MIGRATED_V2] ?: false
+        if (!migrated && storedGpu == true) {
+            applicationScope.launch {
+                dataStore.edit { prefs ->
+                    prefs[PreferencesKeys.GPU_ACCELERATION_ENABLED] = false
+                    prefs[PreferencesKeys.GPU_DEFAULT_MIGRATED_V2] = true
+                }
+                Timber.i("Migrated legacy gpu_acceleration_enabled=true to safe CPU default")
+            }
+            return false
+        }
+        return storedGpu ?: false
+    }
 
     private fun mapGestureMapConfig(preferences: Preferences): GestureMapConfig {
         val json = preferences[PreferencesKeys.GESTURE_MAP_JSON]

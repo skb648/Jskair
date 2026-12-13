@@ -56,7 +56,7 @@ android {
             if (hasKeystore) {
                 signingConfig = signingConfigs.getByName("release")
             } else if (gradle.startParameter.taskNames.any { "Release" in it } && System.getenv("CI") != "true") {
-                throw GradleException("Release build requires release.keystore + KEYSTORE_PASSWORD env var. See CONTRIBUTING.md for release signing instructions.")
+                throw GradleException("Release build requires release.keystore + KEYSTORE_PASSWORD env var. See docs/release-signing.md for release signing instructions.")
             }
         }
         debug {
