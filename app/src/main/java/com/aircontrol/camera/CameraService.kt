@@ -214,6 +214,7 @@ class CameraService : LifecycleService() {
     @Volatile private var lastProcessedFrameMs: Long = 0L
     @Volatile private var configuredFps = 24 // match UserPreferences default (fix #55)
     @Volatile private var eyeTrackingEnabled = false
+    @Volatile private var eyeOnlyMode = false
 
     private var frameWatchdogJob: Job? = null
 
@@ -497,9 +498,21 @@ class CameraService : LifecycleService() {
     }
 
     private fun satisfyAndStopForegroundBeforeExit() {
-        runCatching {
-            val fallbackNotification = buildNotification(isPaused = false, isWaiting = true)
-            startForeground(NOTIFICATION_ID, fallbackNotification)
+        val hasCameraPermission = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        if (hasCameraPermission) {
+            runCatching {
+                val fallbackNotification = buildNotification(isPaused = false, isWaiting = true)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    startForeground(
+                        NOTIFICATION_ID,
+                        fallbackNotification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA,
+                    )
+                } else {
+                    startForeground(NOTIFICATION_ID, fallbackNotification)
+                }
+            }
         }
         stopForegroundCompat()
         stopSelf()
@@ -793,6 +806,7 @@ class CameraService : LifecycleService() {
                     else -> prefs.analysisFps
                 }
                 applyConfiguredFps()
+                eyeOnlyMode = prefs.eyeTrackingEnabled && (prefs.blinkClickEnabled || prefs.dwellEnabled)
                 if (eyeTrackingEnabled != prefs.eyeTrackingEnabled) {
                     eyeTrackingEnabled = prefs.eyeTrackingEnabled
                     if (eyeTrackingEnabled && !faceTracker.isInitialized()) {
@@ -1266,14 +1280,25 @@ class CameraService : LifecycleService() {
             val frameId = nextFrameId.incrementAndGet()
             val generation = lifecycleGeneration
             val eyeChannelWanted = eyeTrackingEnabled && faceTracker.isInitialized()
+            val handChannelWanted = !eyeOnlyMode || !eyeChannelWanted
+            // When both channels run concurrently, give FaceTracker its own MPImage wrapper
+            // over the leased bitmap so closing one wrapper never interferes with the other.
+            val faceMpImage = if (handChannelWanted && eyeChannelWanted) {
+                runCatching { BitmapImageBuilder(bitmap).build() }.getOrNull()
+            } else if (eyeChannelWanted) {
+                mpImage
+            } else {
+                null
+            }
+            val effectiveEyeWanted = eyeChannelWanted && faceMpImage != null
+            val effectiveConsumers = (if (handChannelWanted) 1 else 0) + (if (effectiveEyeWanted) 1 else 0)
             val ownership = com.aircontrol.tracking.FrameOwnership(
                 frameId = frameId,
                 generation = generation,
                 bitmapId = System.identityHashCode(bitmap),
                 createdAtMs = startMs,
-                consumerCount = if (eyeChannelWanted) 2 else 1,
+                consumerCount = effectiveConsumers,
                 onReleased = {
-                    runCatching { mpImage.close() }
                     frameBitmaps.release(bitmap)
                 },
                 onViolation = { reason ->
@@ -1283,25 +1308,31 @@ class CameraService : LifecycleService() {
             )
             handedOff = true
 
-            ownership.markSubmitted(com.aircontrol.tracking.FrameOwnership.Consumer.HAND)
-            try {
-                handTracker.processFrame(mpImage, startMs) {
+            if (handChannelWanted) {
+                ownership.markSubmitted(com.aircontrol.tracking.FrameOwnership.Consumer.HAND)
+                try {
+                    handTracker.processFrame(mpImage, startMs) {
+                        runCatching { mpImage.close() }
+                        ownership.markCompleted(com.aircontrol.tracking.FrameOwnership.Consumer.HAND)
+                        PerfTelemetry.recordHandFrameCompleted(frameId, SystemClock.elapsedRealtime() - startMs)
+                    }
+                } catch (e: Throwable) {
+                    runCatching { mpImage.close() }
                     ownership.markCompleted(com.aircontrol.tracking.FrameOwnership.Consumer.HAND)
-                    PerfTelemetry.recordHandFrameCompleted(frameId, SystemClock.elapsedRealtime() - startMs)
+                    CrashGuard.report("hand frame $frameId", e)
                 }
-            } catch (e: Throwable) {
-                ownership.markCompleted(com.aircontrol.tracking.FrameOwnership.Consumer.HAND)
-                CrashGuard.report("hand frame $frameId", e)
             }
 
-            if (eyeChannelWanted) {
+            if (effectiveEyeWanted && faceMpImage != null) {
                 ownership.markSubmitted(com.aircontrol.tracking.FrameOwnership.Consumer.FACE)
                 try {
-                    faceTracker.processFrame(mpImage, startMs) {
+                    faceTracker.processFrame(faceMpImage, startMs) {
+                        runCatching { faceMpImage.close() }
                         ownership.markCompleted(com.aircontrol.tracking.FrameOwnership.Consumer.FACE)
                         PerfTelemetry.recordFaceFrameCompleted(frameId, SystemClock.elapsedRealtime() - startMs)
                     }
                 } catch (e: Throwable) {
+                    runCatching { faceMpImage.close() }
                     ownership.markCompleted(com.aircontrol.tracking.FrameOwnership.Consumer.FACE)
                     CrashGuard.report("face frame $frameId", e)
                 }

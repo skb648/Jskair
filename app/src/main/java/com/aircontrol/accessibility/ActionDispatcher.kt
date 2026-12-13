@@ -105,8 +105,8 @@ class ActionDispatcher @Inject constructor(
 
     companion object {
         private const val MAX_RETRIES = 1
-        private const val SCROLL_DURATION_MS = 140L
-        private const val TAP_DURATION_MS = 15L
+        private const val SCROLL_DURATION_MS = 180L
+        private const val TAP_DURATION_MS = 45L
         private const val LONG_PRESS_DURATION_MS = 500L
         private const val DOUBLE_TAP_GAP_MS = 100L
         private const val DOUBLE_TAP_WINDOW_MS = 500L
@@ -114,10 +114,10 @@ class ActionDispatcher @Inject constructor(
         private const val MIN_MOVING_PINCH_VELOCITY = 0.55f
         private const val MAX_MOVING_PINCH_VELOCITY = 1.10f
         private const val TAP_PATH_DISPLACEMENT_PX = 3f
-        private const val DRAG_STEP_DURATION_MS = 36L
+        private const val DRAG_STEP_DURATION_MS = 28L
         private const val DRAG_END_DURATION_MS = 120L
         private const val HAPTIC_TICK_MS = 15L
-        private const val MAX_DRAG_STEP_FRACTION = 0.15f
+        private const val MAX_DRAG_STEP_FRACTION = 0.22f
         private const val DRAG_START_SLOP_FRACTION = 0.025f
         private const val MIN_DRAG_START_SLOP_PX = 12f
         private const val MIN_DRAG_VELOCITY_PX_MS = 0.10f

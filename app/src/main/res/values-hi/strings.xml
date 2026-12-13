@@ -307,7 +307,7 @@
     <string name="settings_sit_back_mode_subtitle">हाथ ऊपर उठाए बिना पूरी स्क्रीन तक पहुँचें</string>
     <string name="settings_reduced_motion">कम एनिमेशन</string>
     <string name="settings_reduced_motion_subtitle">कर्सर पल्स और ग्लो एनिमेशन अक्षम करें</string>
-    <string name="settings_cursor_gain">कर्सर रीच (मूवमेंट गेन)</string>
+    <string name="settings_cursor_gain">कर्सर स्पीड (मूवमेंट रीच)</string>
     <string name="settings_cursor_gain_hint">किसी हाथ गतिविधि पर पॉइंटर कितनी दूर जाता है — कर्सर सेक्शन के \"कर्सर स्मूदिंग\" से अलग</string>
     <string name="settings_eye_is_mouse">आई इज़ माउस</string>
     <string name="settings_eye_is_mouse_subtitle">कर्सर आपकी नज़र का अनुसरण करता है; क्लिक हेतु पिंच करें</string>
@@ -456,4 +456,8 @@
     <string name="home_arena_avg_reaction">औसत: %1$d ms</string>
     <string name="home_arena_best_reaction">सर्वश्रेष्ठ: %1$d ms</string>
     <string name="home_arena_prompt">प्रतिक्रिया समय जाँचने के लिए अपने एयर कर्सर को चमकते लक्ष्य पर ले जाएँ या टैप करें</string>
+    <string name="home_diagnostics_toggle">प्रो HUD और लेटेंसी एरीना</string>
+    <string name="home_diagnostics_subtitle">लाइव FPS टेलीमेट्री, रिस्पॉन्स प्रोफ़ाइल और टैप एरीना</string>
+    <string name="settings_advanced_toggle">एडवांस सेटिंग्स</string>
+    <string name="settings_advanced_subtitle">GPU एक्सेलेरेशन, पाम-टू-होम, स्क्रॉल नियम और पावर विकल्प</string>
 </resources>

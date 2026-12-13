@@ -33,7 +33,9 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -180,15 +182,6 @@ fun SettingsScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(Dimens.spacing12))
-
-            SettingSwitchRow(
-                title = stringResource(R.string.settings_gpu_acceleration),
-                subtitle = stringResource(R.string.settings_gpu_acceleration_subtitle),
-                checked = preferences.gpuAccelerationEnabled,
-                onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateGpuAccelerationEnabled(it) },
-            )
-
             Spacer(modifier = Modifier.height(Dimens.spacing24))
 
             // ===== Cursor =====
@@ -226,6 +219,17 @@ fun SettingsScreen(
                     )
                 }
             }
+
+            Spacer(modifier = Modifier.height(Dimens.spacing12))
+
+            SettingSliderCard(
+                title = stringResource(R.string.settings_cursor_gain),
+                valueLabel = stringResource(R.string.settings_percent_value, cursorGain.toInt()),
+                value = cursorGain,
+                onValueChange = { isDraggingCursorGain = true; cursorGain = it },
+                onValueChangeFinished = { isDraggingCursorGain = false; haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateCursorGain(cursorGain.toInt()) },
+                valueRange = 0f..100f,
+            )
 
             Spacer(modifier = Modifier.height(Dimens.spacing12))
 
@@ -327,67 +331,106 @@ fun SettingsScreen(
             Spacer(modifier = Modifier.height(Dimens.spacing8))
 
             SettingSwitchRow(
-                title = stringResource(R.string.settings_stationary_click),
-                subtitle = stringResource(R.string.settings_stationary_click_subtitle),
-                checked = preferences.stationaryClickEnabled,
-                onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateStationaryClickEnabled(it) },
-            )
-
-            Spacer(modifier = Modifier.height(Dimens.spacing8))
-
-            SettingSwitchRow(
-                title = stringResource(R.string.settings_palm_home),
-                subtitle = stringResource(R.string.settings_palm_home_subtitle),
-                checked = preferences.palmHomeEnabled,
-                onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updatePalmHomeEnabled(it) },
-            )
-
-            Spacer(modifier = Modifier.height(Dimens.spacing8))
-
-            SettingSwitchRow(
-                title = stringResource(R.string.settings_swipe_open_palm),
-                subtitle = stringResource(R.string.settings_swipe_open_palm_subtitle),
-                checked = preferences.swipeRequiresOpenHand,
-                onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateSwipeRequiresOpenHand(it) },
-            )
-
-            Spacer(modifier = Modifier.height(Dimens.spacing8))
-
-            SettingSwitchRow(
-                title = stringResource(R.string.settings_invert_scroll),
-                subtitle = stringResource(R.string.settings_invert_scroll_subtitle),
-                checked = preferences.invertScrollDirection,
-                onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateInvertScrollDirection(it) },
-            )
-
-            Spacer(modifier = Modifier.height(Dimens.spacing8))
-
-            SettingSwitchRow(
                 title = stringResource(R.string.settings_sit_back_mode),
                 subtitle = stringResource(R.string.settings_sit_back_mode_subtitle),
                 checked = preferences.sitBackMode,
                 onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateSitBackMode(it) },
             )
 
-            Spacer(modifier = Modifier.height(Dimens.spacing8))
-
-            SettingSwitchRow(
-                title = stringResource(R.string.settings_reduced_motion),
-                subtitle = stringResource(R.string.settings_reduced_motion_subtitle),
-                checked = preferences.reducedMotion,
-                onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateReducedMotion(it) },
-            )
-
             Spacer(modifier = Modifier.height(Dimens.spacing12))
 
-            SettingSliderCard(
-                title = stringResource(R.string.settings_cursor_gain),
-                valueLabel = stringResource(R.string.settings_percent_value, cursorGain.toInt()),
-                value = cursorGain,
-                onValueChange = { isDraggingCursorGain = true; cursorGain = it },
-                onValueChangeFinished = { isDraggingCursorGain = false; haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateCursorGain(cursorGain.toInt()) },
-                valueRange = 0f..100f,
-            )
+            var showAdvanced by remember { mutableStateOf(false) }
+            Card(
+                onClick = { showAdvanced = !showAdvanced },
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                shape = RoundedCornerShape(Dimens.cardCornerRadius),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(Dimens.paddingMedium),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.settings_advanced_toggle),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = stringResource(R.string.settings_advanced_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                        contentDescription = null,
+                        tint = ElectricBlue,
+                    )
+                }
+            }
+
+            AnimatedVisibility(visible = showAdvanced) {
+                Column {
+                    Spacer(modifier = Modifier.height(Dimens.spacing8))
+
+                    SettingSwitchRow(
+                        title = stringResource(R.string.settings_gpu_acceleration),
+                        subtitle = stringResource(R.string.settings_gpu_acceleration_subtitle),
+                        checked = preferences.gpuAccelerationEnabled,
+                        onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateGpuAccelerationEnabled(it) },
+                    )
+
+                    Spacer(modifier = Modifier.height(Dimens.spacing8))
+
+                    SettingSwitchRow(
+                        title = stringResource(R.string.settings_stationary_click),
+                        subtitle = stringResource(R.string.settings_stationary_click_subtitle),
+                        checked = preferences.stationaryClickEnabled,
+                        onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateStationaryClickEnabled(it) },
+                    )
+
+                    Spacer(modifier = Modifier.height(Dimens.spacing8))
+
+                    SettingSwitchRow(
+                        title = stringResource(R.string.settings_palm_home),
+                        subtitle = stringResource(R.string.settings_palm_home_subtitle),
+                        checked = preferences.palmHomeEnabled,
+                        onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updatePalmHomeEnabled(it) },
+                    )
+
+                    Spacer(modifier = Modifier.height(Dimens.spacing8))
+
+                    SettingSwitchRow(
+                        title = stringResource(R.string.settings_swipe_open_palm),
+                        subtitle = stringResource(R.string.settings_swipe_open_palm_subtitle),
+                        checked = preferences.swipeRequiresOpenHand,
+                        onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateSwipeRequiresOpenHand(it) },
+                    )
+
+                    Spacer(modifier = Modifier.height(Dimens.spacing8))
+
+                    SettingSwitchRow(
+                        title = stringResource(R.string.settings_invert_scroll),
+                        subtitle = stringResource(R.string.settings_invert_scroll_subtitle),
+                        checked = preferences.invertScrollDirection,
+                        onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateInvertScrollDirection(it) },
+                    )
+
+                    Spacer(modifier = Modifier.height(Dimens.spacing8))
+
+                    SettingSwitchRow(
+                        title = stringResource(R.string.settings_reduced_motion),
+                        subtitle = stringResource(R.string.settings_reduced_motion_subtitle),
+                        checked = preferences.reducedMotion,
+                        onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateReducedMotion(it) },
+                    )
+                }
+            }
 
             Spacer(modifier = Modifier.height(Dimens.spacing24))
 

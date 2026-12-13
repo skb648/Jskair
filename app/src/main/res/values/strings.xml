@@ -315,7 +315,7 @@
     <string name="settings_sit_back_mode_subtitle">Reach the whole screen without raising your hand</string>
     <string name="settings_reduced_motion">Reduced Motion</string>
     <string name="settings_reduced_motion_subtitle">Disable cursor pulse and glow animations</string>
-    <string name="settings_cursor_gain">Cursor Reach (movement gain)</string>
+    <string name="settings_cursor_gain">Cursor Speed (movement reach)</string>
     <string name="settings_cursor_gain_hint">How far the pointer travels for a given hand movement — distinct from \"Cursor Smoothing\" in the Cursor section</string>
     <string name="settings_eye_is_mouse">Eye is Mouse</string>
     <string name="settings_eye_is_mouse_subtitle">Cursor follows your gaze; pinch to click</string>
@@ -465,4 +465,8 @@
     <string name="home_arena_avg_reaction">Avg: %1$d ms</string>
     <string name="home_arena_best_reaction">Best: %1$d ms</string>
     <string name="home_arena_prompt">Move your air cursor onto the pulsing target or tap it to benchmark response</string>
+    <string name="home_diagnostics_toggle">Pro HUD &amp; Latency Arena</string>
+    <string name="home_diagnostics_subtitle">Live FPS telemetry, response profile switcher, and tap arena</string>
+    <string name="settings_advanced_toggle">Advanced Settings</string>
+    <string name="settings_advanced_subtitle">GPU acceleration, palm-to-home, scroll rules, and power options</string>
 </resources>
