@@ -510,10 +510,13 @@ class GestureEngineFixesTest {
         val engine = engineWith(GestureEngineConfig(fistDisarmDurationMs = 600L))
         var ts = arm(engine)
 
-        // All four fingers curled, thumb still out: fistLike, so the disarm hold
-        // must run to completion.
-        repeat(30) {
-            engine.processFrame(hand(ts, index = false, middle = false, ring = false, pinky = false, thumbOut = true))
+        // All four fingers curled while the hand is in closing motion with thumb out:
+        // must not pause fist-disarm (unlike a deliberate still THUMB_UP volume hold).
+        repeat(30) { i ->
+            val offsetX = if (i % 2 == 0) 0f else 0.04f
+            engine.processFrame(
+                hand(ts, offsetX = offsetX, index = false, middle = false, ring = false, pinky = false, thumbOut = true),
+            )
             ts += 40L
         }
         assertEquals(

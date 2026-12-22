@@ -260,8 +260,8 @@ class StaticPoseClassifierTest {
                 thumbIp = Landmark3D(0.24f, 0.62f, 0f)
                 thumbTip = Landmark3D(0.15f, 0.55f, 0f) // Straight and above MCP
             } else {
-                thumbIp = Landmark3D(0.24f, 0.71f, 0f)
-                thumbTip = Landmark3D(0.15f, 0.75f, 0f) // Straight and below MCP
+                thumbIp = Landmark3D(0.24f, 0.76f, 0f)
+                thumbTip = Landmark3D(0.16f, 0.84f, 0f) // Straight and clearly below MCP (aligned=-0.707)
             }
         } else {
             thumbIp = Landmark3D(0.34f, 0.72f, 0f)

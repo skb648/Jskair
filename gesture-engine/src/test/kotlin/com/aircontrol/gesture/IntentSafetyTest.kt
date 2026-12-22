@@ -27,8 +27,11 @@ class IntentSafetyTest {
         val firstHand = hand(0.45f, 0.35f)
         val movedIndexHand = hand(0.85f, 0.15f)
         engine.processFrame(firstHand.copy(timestampMs = 100L))
+        runCurrent()
         engine.processFrame(firstHand.copy(timestampMs = 150L))
+        runCurrent()
         engine.processFrame(movedIndexHand.copy(timestampMs = 220L))
+        runCurrent()
         engine.processFrame(firstHand.copy(timestampMs = 260L))
         runCurrent()
 
