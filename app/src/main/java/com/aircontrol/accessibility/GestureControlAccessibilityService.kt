@@ -193,8 +193,12 @@ class GestureControlAccessibilityService : AccessibilityService() {
     // dwell fires, the tap is cancelled instead of hitting new content the
     // user never selected (Midas-touch).
     @Volatile private var dwellContentStamp: String? = null
-    private var lastKeyboardWindowCheckMs = 0L
-    private var keyboardWindowOverCursor = false
+    @Volatile private var lastKeyboardWindowCheckMs = 0L
+    @Volatile private var keyboardWindowOverCursor = false
+    @Volatile private var lastSentDwellProgress = -1f
+    @Volatile private var pinchLatchedEyeMode = false
+    @Volatile private var lastAppliedGazeCalibration: String? = null
+    private val dwellStateLock = Any()
 
     /** Fix (audit #10): last main-thread dwell-ring paint (real ~30fps gate). */
     @Volatile private var lastDwellUiUpdateMs: Long = 0L
@@ -474,6 +478,25 @@ class GestureControlAccessibilityService : AccessibilityService() {
                 .onFailure { StageLog.failure(StageLog.Stage.OVERLAY_INIT, COMPONENT, "removeOverlays after failure", it) }
         }
 
+        // A collector that gave up after all of its retries means part of the
+        // pipeline is dead. Say so out loud instead of silently doing nothing -
+        // that silence is exactly what gets reported as "the app stopped
+        // working" - and clear the hook in teardownSession so it can never outlive
+        // this service instance (it captures `this`). Register before starting
+        // collectors so early fatal failures are surfaced too.
+        CrashGuard.onFatalLoop = { collector, error ->
+            StageLog.failure(StageLog.Stage.PIPELINE_INIT, COMPONENT, "collector '$collector' gave up", error)
+            mainHandler.post {
+                runCatching {
+                    Toast.makeText(
+                        this@GestureControlAccessibilityService,
+                        getString(R.string.error_collector_gave_up, collector),
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            }
+        }
+
         // ---- Optional stage: tracking pipeline + camera. A failure here is a
         // degraded state (no cursor movement), reported with its stage; the
         // watchdog keeps retrying the camera. Never stopSelf/disableSelf.
@@ -496,25 +519,8 @@ class GestureControlAccessibilityService : AccessibilityService() {
             serviceScope.launchGuarded("pipeline restart after init failure") {
                 delay(2_000L)
                 startTrackingPipeline()
+                registerScreenStateReceiver()
                 startCameraWatchdog()
-            }
-        }
-
-        // A collector that gave up after all of its retries means part of the
-        // pipeline is dead. Say so out loud instead of silently doing nothing -
-        // that silence is exactly what gets reported as "the app stopped
-        // working" - and clear the hook in onDestroy so it can never outlive
-        // this service instance (it captures `this`).
-        CrashGuard.onFatalLoop = { collector, error ->
-            StageLog.failure(StageLog.Stage.PIPELINE_INIT, COMPONENT, "collector '$collector' gave up", error)
-            serviceScope.launch(Dispatchers.Main) {
-                runCatching {
-                    Toast.makeText(
-                        this@GestureControlAccessibilityService,
-                        getString(R.string.error_collector_gave_up, collector),
-                        Toast.LENGTH_LONG,
-                    ).show()
-                }
             }
         }
     }
@@ -532,7 +538,15 @@ class GestureControlAccessibilityService : AccessibilityService() {
     private fun scheduleInjectionRetry() {
         if (injectionRetryCount >= INJECTION_MAX_RETRIES) {
             StageLog.failure(StageLog.Stage.DI_INIT, COMPONENT, "gave up after $INJECTION_MAX_RETRIES attempts")
-            Toast.makeText(this, R.string.injection_failed_toast, Toast.LENGTH_LONG).show()
+            mainHandler.post {
+                runCatching {
+                    Toast.makeText(
+                        this@GestureControlAccessibilityService,
+                        R.string.injection_failed_toast,
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            }
             return
         }
         injectionRetryCount++
@@ -589,33 +603,56 @@ class GestureControlAccessibilityService : AccessibilityService() {
     private fun onBlockReasonChanged(reason: BlockReason?) {
         if (reason == null) return
         val text = StatusOverlay.hintText(this, reason) ?: return
-        serviceScope?.launch(Dispatchers.Main) {
+        serviceScope.launch(Dispatchers.Main) {
             if (currentPreferences.statusPillEnabled) {
                 statusOverlay?.showHint(text)
             }
         }
     }
 
-    override fun onDestroy() {
-        // Tear down BEFORE calling super.onDestroy() (fix #64).
-        Timber.i("GestureControlAccessibilityService destroyed")
+    override fun onUnbind(intent: Intent?): Boolean {
+        Timber.i("GestureControlAccessibilityService unbound")
+        teardownSession()
+        return false
+    }
+
+    private fun teardownSession() {
         CrashGuard.onFatalLoop = null
+        isInitializedOk = false
         publishConnectionState(false)
         setGazeTracking(false)
+        cameraWatchdogJob?.cancel()
+        cameraWatchdogJob = null
+        cameraRetryJob?.cancel()
+        cameraRetryJob = null
+        cursorFreezeJob?.cancel()
+        cursorFreezeJob = null
+        isCursorFrozen = false
+        pinchLatchedEyeMode = false
+        mainHandler.removeCallbacksAndMessages(null)
         unregisterScreenStateReceiver()
         stopTrackingPipeline()
+        runCatching { nativeHidMouseController?.stop() }
+        nativeHidAdapter?.reset()
+        nativeHidAdapter = null
         removeOverlays()
         actionDispatcher?.onGestureDispatched = null // fix #6: clear callback
         actionDispatcher?.blockReasonHub?.onChange = null // Issue 10: no leak
         actionDispatcher?.cancelActiveDrag()
         actionDispatcher?.detachService()
         // GestureDetector is application-scoped. Closing it here permanently cancels
-        // its internal scope, so toggling accessibility Off/On in the same process
+        // its internal state, so toggling accessibility Off/On in the same process
         // reconnects to a dead detector. Reset transient state instead.
         gestureDetector?.reset()
-        gestureDetector = null
         cursorController?.hide()
         stopCameraService()
+    }
+
+    override fun onDestroy() {
+        // Tear down BEFORE calling super.onDestroy() (fix #64).
+        Timber.i("GestureControlAccessibilityService destroyed")
+        teardownSession()
+        gestureDetector = null
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -635,6 +672,7 @@ class GestureControlAccessibilityService : AccessibilityService() {
         cursorFreezeJob?.cancel()
         cursorFreezeJob = null
         isCursorFrozen = false
+        pinchLatchedEyeMode = false
         (cursorController as? com.aircontrol.control.CursorControllerImpl)?.let {
             it.releaseClick()
             it.clearPinClick()
@@ -649,6 +687,16 @@ class GestureControlAccessibilityService : AccessibilityService() {
         cursorSmoother.reset()
         gazeCursorSmoother.reset()
         gazeHistoryBuffer.clear()
+        fixationAnchorX = -1f
+        fixationAnchorY = -1f
+        gazeDriftOffsetX = 0f
+        gazeDriftOffsetY = 0f
+        hoverActive = false
+        keyboardWindowOverCursor = false
+        lastKeyboardWindowCheckMs = 0L
+        pinchLatchedEyeMode = false
+        resetDwellState()
+        (cursorController as? com.aircontrol.control.CursorControllerImpl)?.clearPinClick()
         cursorOverlay?.updateScreenSize(screenWidth, screenHeight)
         statusOverlay?.reposition()
     }
@@ -656,10 +704,16 @@ class GestureControlAccessibilityService : AccessibilityService() {
     // ---------- Tracking pipeline ----------
 
     private fun startTrackingPipeline() {
-        if (pipelineJobs.isNotEmpty()) {
-            Timber.d("Tracking pipeline already running")
-            return
+        synchronized(pipelineJobs) {
+            if (pipelineJobs.isNotEmpty()) {
+                Timber.d("Tracking pipeline already running")
+                return
+            }
+            startTrackingPipelineLocked()
         }
+    }
+
+    private fun startTrackingPipelineLocked() {
 
         // Collect settings → detector + overlays.
         pipelineJobs.add(serviceScope.launchGuarded("settings collector", restart = true) {
@@ -704,13 +758,25 @@ class GestureControlAccessibilityService : AccessibilityService() {
                 ActionDispatcher.setInvertScrollDirection(prefs.invertScrollDirection)
                 gestureDetector?.updateSwipeRequiresOpenHand(prefs.swipeRequiresOpenHand)
                 gestureDetector?.updatePalmHomeEnabled(prefs.palmHomeEnabled)
-                gazeCalibration = com.aircontrol.tracking.GazeCalibration.fromString(prefs.gazeCalibration)
+                val newGazeCal = com.aircontrol.tracking.GazeCalibration.fromString(prefs.gazeCalibration)
+                if (prefs.gazeCalibration != lastAppliedGazeCalibration) {
+                    lastAppliedGazeCalibration = prefs.gazeCalibration
+                    gazeDriftOffsetX = 0f
+                    gazeDriftOffsetY = 0f
+                    gazeHistoryBuffer.clear()
+                    gazeCursorSmoother.reset()
+                }
+                gazeCalibration = newGazeCal
 
                 // Fix A5: push the persisted personalized gaze model into the
                 // tracker. Parsed once per change (not per emission); a stale or
                 // signature-mismatched model silently falls back to ratios.
                 if (prefs.personalizedGazeCalibration != lastAppliedPersonalizedCalibration) {
                     lastAppliedPersonalizedCalibration = prefs.personalizedGazeCalibration
+                    gazeDriftOffsetX = 0f
+                    gazeDriftOffsetY = 0f
+                    gazeHistoryBuffer.clear()
+                    gazeCursorSmoother.reset()
                     val model = if (prefs.personalizedGazeCalibration.isBlank()) null
                     else when (
                         val loaded = com.aircontrol.tracking.PersonalizedGazeCalibrationSerializer.deserialize(
@@ -725,6 +791,18 @@ class GestureControlAccessibilityService : AccessibilityService() {
                         }
                     }
                     faceTracker?.updatePersonalizedModel(model)
+                }
+
+                if (!prefs.dwellEnabled || !prefs.gesturesEnabled) {
+                    resetDwellState()
+                }
+                if (!prefs.eyeTrackingEnabled && _gazeTracking.value) {
+                    setGazeTracking(false)
+                    resetDwellState()
+                    gazeCursorSmoother.reset()
+                    gazeHistoryBuffer.clear()
+                    fixationAnchorX = -1f
+                    fixationAnchorY = -1f
                 }
 
                 // Fix A10: push the user's blink-duration window into the detector.
@@ -845,6 +923,8 @@ class GestureControlAccessibilityService : AccessibilityService() {
                                 trigger.template else null
                         }
                     gestureDetector?.updateCustomTemplates(templates)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Timber.e(e, "Error updating custom gesture templates")
                 }
@@ -856,17 +936,58 @@ class GestureControlAccessibilityService : AccessibilityService() {
         // controller stays down) — the existing accessibility path is untouched.
         pipelineJobs.add(serviceScope.launchGuarded("native hid mouse", restart = true) {
             val controller = nativeHidMouseController ?: return@launchGuarded
-            nativeHidAdapter = com.aircontrol.nativeinput.NativeHidInputAdapter(
+            val hidFreshness = com.aircontrol.tracking.FrameFreshnessPolicy()
+            val adapter = com.aircontrol.nativeinput.NativeHidInputAdapter(
                 controller,
                 debug = { Timber.d("NativeHidAdapter: %s", it) },
             )
+            nativeHidAdapter = adapter
+            val hidEnabled = java.util.concurrent.atomic.AtomicBoolean(false)
             launch {
+                var lastEnabled: Boolean? = null
                 settingsRepository?.userPreferences?.collectGuarded("native hid prefs") { prefs ->
-                    if (prefs.nativeHidMouseEnabled) controller.start() else controller.stop()
+                    val enabled = prefs.nativeHidMouseEnabled
+                    if (enabled == lastEnabled) return@collectGuarded
+                    lastEnabled = enabled
+                    hidEnabled.set(enabled)
+                    if (enabled) {
+                        controller.start()
+                    } else {
+                        adapter.reset()
+                        hidFreshness.reset()
+                        controller.stop()
+                    }
                 }
             }
             handTracker?.handFrames?.collectGuarded("native hid hand") { frame ->
-                if (currentPreferences.nativeHidMouseEnabled) nativeHidAdapter?.onHandFrame(frame)
+                if (!hidEnabled.get()) return@collectGuarded
+                val nowMs = SystemClock.elapsedRealtime()
+                if (!hidFreshness.accept(frame.timestampMs, frame.isDetected, nowMs)) return@collectGuarded
+                val preference = currentPreferences.handPreference
+                val matchingHands = if (preference == com.aircontrol.data.model.HandPreference.ANY) {
+                    frame.validHands
+                } else {
+                    val targetHandedness = if (preference == com.aircontrol.data.model.HandPreference.LEFT) {
+                        Handedness.LEFT
+                    } else {
+                        Handedness.RIGHT
+                    }
+                    frame.validHands.filter {
+                        it.handedness == targetHandedness || it.handedness == Handedness.UNKNOWN
+                    }
+                }
+                val hidFrame = when {
+                    matchingHands.isEmpty() -> HandFrame.EMPTY.copy(timestampMs = frame.timestampMs)
+                    matchingHands.size == frame.hands.size -> frame
+                    else -> HandFrame.fromTrackedHands(
+                        hands = matchingHands,
+                        primaryHand = matchingHands.firstOrNull { it.trackId == frame.primaryTrackId }
+                            ?: matchingHands.first(),
+                        timestampMs = frame.timestampMs,
+                        frameAspectRatio = frame.frameAspectRatio,
+                    )
+                }
+                adapter.onHandFrame(hidFrame)
             }
         })
 
@@ -931,6 +1052,8 @@ class GestureControlAccessibilityService : AccessibilityService() {
                             }
                         }
                     }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     CrashGuard.report("overlay state", e)
                 }
@@ -1027,6 +1150,7 @@ class GestureControlAccessibilityService : AccessibilityService() {
                         return@gaze
                     }
                     gazeMissCount = 0
+                    val sampleTimeMs = if (gaze.timestampMs > 0L) gaze.timestampMs else SystemClock.elapsedRealtime()
                     lastFaceDetectedMs = SystemClock.elapsedRealtime()
                     setGazeTracking(true)
                     // Issue 5: note the re-acquisition for debug telemetry (the
@@ -1044,11 +1168,8 @@ class GestureControlAccessibilityService : AccessibilityService() {
                     // blind tap from landing in the wrong place.
                     val gazeActionable = gaze.isActionable
                     if (currentPreferences.blinkClickEnabled) {
-                        // Fix A7: the blink window must be measured on the
-                        // monotonic clock like the rest of the pipeline; wall
-                        // time broke (phantom/missed blinks) whenever the user
-                        // changed system time or NTP synced.
-                        val blinkResult = blinkDetector.update(gaze.ear, SystemClock.elapsedRealtime())
+                        // Fix A7: measure blink duration on the monotonic sample clock.
+                        val blinkResult = blinkDetector.update(gaze.ear, sampleTimeMs)
                         if (blinkResult == com.aircontrol.tracking.BlinkResult.CLICK && !gazeActionable) {
                             // A completed blink at an untrusted position must not
                             // fire. Consume it (the detector already has) and say so
@@ -1065,7 +1186,7 @@ class GestureControlAccessibilityService : AccessibilityService() {
                             // after the user has settled their gaze ON the target:
                             // require a brief still window before the closure
                             // counts as a click. Moving-eyes blinks are dropped.
-                            if (SystemClock.elapsedRealtime() - lastGazeMoveMs < BLINK_INTENT_STILLNESS_MS) {
+                            if (sampleTimeMs - lastGazeMoveMs < BLINK_INTENT_STILLNESS_MS) {
                                 Timber.d("Blink during eye movement ignored (not intentional)")
                                 // Fix (verified E1/E2): no more silent blink drops.
                                 recordBlockReason(BlockReason.BLINK_DURING_MOVEMENT)
@@ -1081,7 +1202,11 @@ class GestureControlAccessibilityService : AccessibilityService() {
                             } else {
                                 gazeCursorX to gazeCursorY
                             }
-                            adjustGazeDrift(tapTarget.first, tapTarget.second, gazeCursorX, gazeCursorY)
+                            if (isCursorOverKeyboardPixels(tapTarget.first * screenWidth, tapTarget.second * screenHeight)) {
+                                Timber.d("Blink click suppressed over soft keyboard")
+                                resetDwellState()
+                                return@gaze
+                            }
                             actionDispatcher?.dispatchBlinkTap(tapTarget.first, tapTarget.second, screenWidth, screenHeight)
                             resetDwellState()
                             return@gaze
@@ -1100,16 +1225,19 @@ class GestureControlAccessibilityService : AccessibilityService() {
                         return@gaze
 
                     // Fix A5: personalized predictions are already screen-space;
-                    // only the legacy ratio path needs gain/invert/affine.
+                    // only the legacy ratio path needs gain/invert/affine/parallax warp.
                     val (rawNx, rawNy) = if (gaze.personalized) {
                         gaze.x.coerceIn(0f, 1f) to gaze.y.coerceIn(0f, 1f)
                     } else {
                         mapGazeToDisplay(gaze.x, gaze.y)
                     }
-                    // Apply ergonomic vertical parallax correction + magnetic edge snapping for front camera geometry
-                    val (nx, ny) = applyGazeParallaxCorrection(rawNx, rawNy)
+                    val (nx, ny) = if (gaze.personalized) {
+                        rawNx to rawNy
+                    } else {
+                        applyGazeParallaxCorrection(rawNx, rawNy)
+                    }
                     // Velocity-adaptive One Euro smoothing — zero lag during eye movements, rock-solid at rest.
-                    val (smoothX, smoothY) = gazeCursorSmoother.filter(nx, ny, gaze.timestampMs)
+                    val (smoothX, smoothY) = gazeCursorSmoother.filter(nx, ny, sampleTimeMs)
 
                     val finalGazeX = smoothX
                     val finalGazeY = smoothY
@@ -1118,19 +1246,20 @@ class GestureControlAccessibilityService : AccessibilityService() {
 
                     gazeCursorX = finalGazeX
                     gazeCursorY = finalGazeY
-                    recordGazeHistory(finalGazeX, finalGazeY, SystemClock.elapsedRealtime())
+                    recordGazeHistory(finalGazeX, finalGazeY, sampleTimeMs)
 
                     // Issue 5: debug-only telemetry of the RAW signal vs the
                     // FILTERED cursor (raw velocity, filter lag, rest jitter).
                     // No allocation, release builds skip it entirely.
                     if (BuildConfig.DEBUG) {
-                        gazeSmoothingMetrics.onSample(nx, ny, smoothX, smoothY, gaze.timestampMs)
+                        gazeSmoothingMetrics.onSample(nx, ny, smoothX, smoothY, sampleTimeMs)
                         // Phase 1: the smoothing/overlay half of this frame is folded
                         // into the tracker's sample, so the reported latency is the
                         // one the user actually experiences.
-                        val heldByDeadZone = smoothX == nx && smoothY == ny
+                        val heldByDeadZone = (smoothX == prevGazeX && smoothY == prevGazeY) &&
+                            (nx != prevGazeX || ny != prevGazeY)
                         faceTracker?.diagnostics?.completeCursorSample(
-                            timestampMs = gaze.timestampMs,
+                            timestampMs = sampleTimeMs,
                             smoothingInputX = nx,
                             smoothingInputY = ny,
                             smoothingOutputX = smoothX,
@@ -1151,7 +1280,7 @@ class GestureControlAccessibilityService : AccessibilityService() {
                             (smoothY - prevGazeY) * (smoothY - prevGazeY),
                     )
                     if (gazeMoveDist > GAZE_MOVE_EPSILON) {
-                        lastGazeMoveMs = SystemClock.elapsedRealtime()
+                        lastGazeMoveMs = sampleTimeMs
                     }
                     prevGazeX = smoothX
                     prevGazeY = smoothY
@@ -1173,22 +1302,18 @@ class GestureControlAccessibilityService : AccessibilityService() {
                     // re-detection jumps used to count as "still" gaze — a dwell
                     // click could fire the instant the face came back. Require a
                     // short stable-presence grace before dwell accumulates.
-                    val nowMs = SystemClock.elapsedRealtime()
-                    if (faceStableSinceMs == 0L) faceStableSinceMs = nowMs
+                    if (faceStableSinceMs == 0L) faceStableSinceMs = sampleTimeMs
                     // Fix (audit #11): dwell needs a VISIBLE cursor — invisible
                     // taps out of nowhere are worse than no tap.
                     if (currentPreferences.cursorEnabled &&
-                        nowMs - faceStableSinceMs >= GAZE_DWELL_STABLE_MS
+                        sampleTimeMs - faceStableSinceMs >= GAZE_DWELL_STABLE_MS
                     ) {
                         // Fix A-15: gaze feeds the same stillness/dwell machine as
                         // the hand path (monotonic clock), with fromGaze so the
                         // eventual tap maps directly to pixels (Fix A2).
-                        // Phase 5: dwell only from an actionable gaze sample. The
-                        // fixation timer itself keeps running (a borderline frame
-                        // must not reset a deliberate fixation, Phase 11), but the
-                        // tap only lands while the position is trusted.
+                        // Phase 5: dwell only from an actionable gaze sample.
                         if (gazeActionable) {
-                            handleCursorStillness(finalGazeX, finalGazeY, nowMs, isGaze = true)
+                            handleCursorStillness(finalGazeX, finalGazeY, sampleTimeMs, isGaze = true)
                         } else {
                             // Cancel pending dwell progress when gaze is non-actionable (e.g. monocular or binocular disagreement)
                             resetDwellState()
@@ -1198,6 +1323,8 @@ class GestureControlAccessibilityService : AccessibilityService() {
                         gaze.timestampMs,
                         SystemClock.elapsedRealtime(),
                     )
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Timber.e(e, "Error updating gaze cursor — skipping")
                 }
@@ -1325,8 +1452,15 @@ class GestureControlAccessibilityService : AccessibilityService() {
                 // The old extra cursorEnabled gate dropped that config onto
                 // the hand-coordinate path while dispatch still mapped with
                 // normalizeDirect, landing clicks 10-15% off (and off-screen).
-                val eyeMode = currentPreferences.eyeTrackingEnabled &&
-                    (currentPreferences.cursorEnabled || currentPreferences.blinkClickEnabled)
+                val eyeMode = when (event.phase) {
+                    com.aircontrol.gesture.model.PinchPhase.START -> {
+                        val active = currentPreferences.eyeTrackingEnabled &&
+                            (currentPreferences.cursorEnabled || currentPreferences.blinkClickEnabled)
+                        pinchLatchedEyeMode = active
+                        active
+                    }
+                    else -> pinchLatchedEyeMode
+                }
                 if (eyeMode) {
                     when (event.phase) {
                         com.aircontrol.gesture.model.PinchPhase.START -> {
@@ -1394,30 +1528,7 @@ class GestureControlAccessibilityService : AccessibilityService() {
             }
             is GestureEvent.Armed,
             is GestureEvent.Disarmed -> { cursorX = 0f; cursorY = 0f }
-            is GestureEvent.CursorMoved -> {
-                if (currentPreferences.cursorEnabled &&
-                    !currentPreferences.eyeTrackingEnabled && !isCursorFrozen
-                ) {
-                    if (event.minCutoffHint != lastAppliedMinCutoffHint) {
-                        val newMinCutoff = event.minCutoffHint ?: baseMinCutoff
-                        cursorSmoother.updateParams(minCutoff = newMinCutoff, beta = currentCursorBeta)
-                        lastAppliedMinCutoffHint = event.minCutoffHint
-                    }
-
-                    val (smoothX, smoothY) = cursorSmoother.filter(
-                        event.x, event.y, event.timestampMs,
-                    )
-
-                    if (event.isSilent) return
-
-                    handleCursorStillness(smoothX, smoothY, event.timestampMs)
-
-                    // Coalesced latest-wins UI post keeps the hand cursor moving at full display refresh rate with zero queue lag.
-                    handTransport.publish(smoothX to smoothY)
-                    cursorController?.updatePosition(smoothX, smoothY)
-                }
-                return
-            }
+            is GestureEvent.CursorMoved -> return
         }
 
         // Fix B-3: actions taken while one of our own setup flows is on screen are
@@ -1432,8 +1543,12 @@ class GestureControlAccessibilityService : AccessibilityService() {
         // Dispatch action. Path construction/geometry is done on Default; the
         // actual service.dispatchGesture() call runs on Main inside the dispatcher.
         val dispatcher = actionDispatcher ?: return
-        // Fix A3: gaze-originated pinches map straight to screen pixels.
-        val dispatchedWithGaze = currentPreferences.eyeTrackingEnabled && event is GestureEvent.Pinch
+        // Fix A3: gaze-originated pinches map straight to screen pixels using the
+        // modality latched at PinchPhase.START so mid-pinch toggles stay consistent.
+        val dispatchedWithGaze = pinchLatchedEyeMode && event is GestureEvent.Pinch
+        if (event is GestureEvent.Pinch && event.phase == com.aircontrol.gesture.model.PinchPhase.END) {
+            pinchLatchedEyeMode = false
+        }
         val dispatched = withContext(Dispatchers.Main) {
             dispatcher.dispatch(
                 event, engineState, cursorX, cursorY, screenWidth, screenHeight,
@@ -1559,6 +1674,9 @@ class GestureControlAccessibilityService : AccessibilityService() {
                 // per window in the 2026-09-07 logcat. The preconditions the
                 // start path checks anyway (keyguard, exclusive user,
                 // permission, visibility) are now evaluated BEFORE the attempt.
+                val coldStartRequiresVisible =
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE ||
+                        com.aircontrol.camera.CameraService.serviceState.value.reason == "foreground-start-failed"
                 val decision = CameraRevivePolicy.decide(
                     gesturesEnabled = currentPreferences.gesturesEnabled,
                     isTracking = cameraServiceManager?.isTracking() == true,
@@ -1566,6 +1684,7 @@ class GestureControlAccessibilityService : AccessibilityService() {
                     exclusiveCameraUser = cameraServiceManager?.autoReviveEnabled == false,
                     permissionGranted = cameraPermissionGranted(),
                     activityVisible = MainActivity.isVisible,
+                    coldStartRequiresVisible = coldStartRequiresVisible,
                 )
                 when (decision) {
                     CameraRevivePolicy.Decision.REVIVE -> {
@@ -1846,6 +1965,7 @@ class GestureControlAccessibilityService : AccessibilityService() {
      * to eliminate posture shifts (e.g. leaning back on sofa or resting in bed).
      */
     private fun adjustGazeDrift(targetX: Float, targetY: Float, currentX: Float, currentY: Float) {
+        if (!targetX.isFinite() || !targetY.isFinite() || !currentX.isFinite() || !currentY.isFinite()) return
         val now = SystemClock.elapsedRealtime()
         if (now - lastAnchorAdjustMs < 600L) return
         lastAnchorAdjustMs = now
@@ -1917,20 +2037,28 @@ class GestureControlAccessibilityService : AccessibilityService() {
         return driftedX to driftedY
     }
 
+    private fun postDwellProgress(progress: Float) {
+        val clamped = progress.coerceIn(0f, 1f)
+        if (clamped == 0f && lastSentDwellProgress == 0f) return
+        lastSentDwellProgress = clamped
+        serviceScope.launch(Dispatchers.Main) { cursorOverlay?.setDwellProgress(clamped) }
+    }
+
     /**
      * Fix #59: resetDwellState must set dwellFired to FALSE so future dwells can
      * fire; the previous code set it to TRUE which blocked dwell indefinitely
      * after a blink/move.
      */
     private fun resetDwellState() {
-        dwellFired = false
-        dwellMidHapticFired = false
-        stationarySinceMs = 0L
-        dwellMovingTravel = 0f
-        fixationDwellAllowed = false
-        dwellContentStamp = null
-        // Throttle main-thread hop.
-        serviceScope.launch(Dispatchers.Main) { cursorOverlay?.setDwellProgress(0f) }
+        synchronized(dwellStateLock) {
+            dwellFired = false
+            dwellMidHapticFired = false
+            stationarySinceMs = 0L
+            dwellMovingTravel = 0f
+            fixationDwellAllowed = false
+            dwellContentStamp = null
+        }
+        postDwellProgress(0f)
     }
 
     /**
@@ -1942,92 +2070,86 @@ class GestureControlAccessibilityService : AccessibilityService() {
      * dead-zone mapping.
      */
     private fun handleCursorStillness(x: Float, y: Float, timestampMs: Long, isGaze: Boolean = false) {
-        val dx = x - lastCursorX
-        val dy = y - lastCursorY
-        val dist = kotlin.math.sqrt(dx * dx + dy * dy)
+        if (!x.isFinite() || !y.isFinite() || screenWidth <= 0 || screenHeight <= 0) return
+        val dist: Float
+        val distPx: Float
+        val effectiveThresholdPx: Float
+        val becameMoving: Boolean
+        val shouldResetHover: Boolean
+        synchronized(dwellStateLock) {
+            val dx = x - lastCursorX
+            val dy = y - lastCursorY
+            dist = kotlin.math.sqrt(dx * dx + dy * dy)
+            lastCursorX = x
+            lastCursorY = y
 
-        lastCursorX = x
-        lastCursorY = y
+            // Fix (verified E6): compare in screen pixels against a circular radius.
+            distPx = kotlin.math.hypot(dx * screenWidth, dy * screenHeight)
+            effectiveThresholdPx = if (isGaze) {
+                val isUnderway = stationarySinceMs > 0L && (timestampMs - stationarySinceMs) > 150L
+                val norm = if (isUnderway) 0.026f else 0.016f
+                norm * screenHeight
+            } else {
+                STATIONARY_THRESHOLD * ((screenHeight + screenWidth) / 2f)
+            }
 
-        // Fix (verified E6): gaze thresholds used normalized x/y distances,
-        // which map to ~2x more pixels vertically than horizontally — the
-        // dwell dead-zone was an ellipse, so horizontal eye tremor reset the
-        // ring while the same vertical tremor did not. Compare in screen
-        // pixels against a circular radius (thresholds scaled by height).
-        val distPx = kotlin.math.hypot(dx * screenWidth, dy * screenHeight)
-        val effectiveThresholdPx = if (isGaze) {
-            val isUnderway = stationarySinceMs > 0L && (timestampMs - stationarySinceMs) > 150L
-            val norm = if (isUnderway) 0.026f else 0.016f
-            norm * screenHeight
-        } else {
-            STATIONARY_THRESHOLD * ((screenHeight + screenWidth) / 2f)
+            if (distPx > effectiveThresholdPx) {
+                if (isGaze && stationarySinceMs > 0L && distPx < 0.022f * screenHeight) {
+                    stationarySinceMs = (stationarySinceMs + 70L).coerceAtMost(timestampMs)
+                    return
+                }
+                shouldResetHover = hoverActive
+                if (hoverActive) hoverActive = false
+                stationarySinceMs = timestampMs
+                dwellMidHapticFired = false
+                dwellMovingTravel += dist
+                if (dwellFired) {
+                    val fireDx = x - dwellFireX
+                    val fireDy = y - dwellFireY
+                    if (kotlin.math.sqrt(fireDx * fireDx + fireDy * fireDy) >= DWELL_REARM_RADIUS) {
+                        dwellFired = false
+                    }
+                }
+                becameMoving = true
+            } else {
+                shouldResetHover = false
+                becameMoving = false
+            }
         }
 
-        if (distPx > effectiveThresholdPx) {
-            // In gaze mode, minor drift decays stationary time gracefully
-            // rather than wiping progress instantly; deliberate saccades to a
-            // neighbouring word/button reset immediately (Midas-touch guard).
-            if (isGaze && stationarySinceMs > 0L &&
-                kotlin.math.hypot(dx * screenWidth, dy * screenHeight) < 0.022f * screenHeight
-            ) {
-                stationarySinceMs = (stationarySinceMs + 70L).coerceAtMost(timestampMs)
-                return
-            }
-
-            if (hoverActive) {
-                hoverActive = false
+        if (becameMoving) {
+            if (shouldResetHover) {
                 serviceScope.launch(Dispatchers.Main) { cursorOverlay?.resetHover() }
             }
-            stationarySinceMs = timestampMs
-            dwellMidHapticFired = false
-            dwellMovingTravel += dist
-            // Fix A8: after a dwell fires it stays latched until the cursor
-            // leaves the re-arm radius — micro-drift around the clicked spot
-            // must not re-start the dwell machine.
-            if (dwellFired) {
-                val fireDx = x - dwellFireX
-                val fireDy = y - dwellFireY
-                if (kotlin.math.sqrt(fireDx * fireDx + fireDy * fireDy) >= DWELL_REARM_RADIUS) {
-                    dwellFired = false
-                }
-            }
-            serviceScope.launch(Dispatchers.Main) { cursorOverlay?.setDwellProgress(0f) }
+            postDwellProgress(0f)
             return
         }
 
-        if (stationarySinceMs == 0L) {
-            stationarySinceMs = timestampMs
-            dwellMidHapticFired = false
-            dwellContentStamp = contentStampAt(x, y, isGaze)
+        val needsContentStamp: Boolean
+        synchronized(dwellStateLock) {
+            needsContentStamp = stationarySinceMs == 0L
+            if (needsContentStamp) {
+                stationarySinceMs = timestampMs
+                dwellMidHapticFired = false
+            }
+            if (dwellMovingTravel > 0f) {
+                fixationDwellAllowed = !isGaze || dwellMovingTravel >= GAZE_DELIBERATE_SACCADE_MIN
+                dwellMovingTravel = 0f
+            }
+        }
+        if (needsContentStamp) {
+            val stamp = contentStampAt(x, y, isGaze)
+            synchronized(dwellStateLock) {
+                dwellContentStamp = stamp
+            }
         }
 
-        // Fix A8: the first still frame after a movement decides whether this
-        // fixation may ever dwell. Gaze mode requires a deliberate, saccade-
-        // sized arrival (reading steps are ~0.01–0.04 and never qualify; a
-        // deliberate look across the screen is ≥0.05). Hand dwells are always
-        // deliberate by nature (a hand does not "read").
-        if (dwellMovingTravel > 0f) {
-            // Fix (audit #9): 0.05 was too coarse for dense UIs — moving to the
-            // button right next to the previous one (~0.02–0.04) never counted as a
-            // deliberate arrival, so staring at it did nothing. 0.025 still filters
-            // reading drift (~0.01) but admits adjacent-control movements.
-            fixationDwellAllowed = !isGaze || dwellMovingTravel >= GAZE_DELIBERATE_SACCADE_MIN
-            dwellMovingTravel = 0f
-        }
-
-        val stillMs = timestampMs - stationarySinceMs
+        val stillMs = synchronized(dwellStateLock) { timestampMs - stationarySinceMs }
 
         // Check if cursor is hovering over the on-screen soft keyboard (IME window).
-        // Dwell clicking on keyboard keys causes accidental typing while looking at keys.
-        // Fix (verified C7): the window-list binder call used to run on EVERY
-        // stillness sample (~20 Hz); cache it for 100 ms. The IME rarely appears
-        // or moves inside a dwell window.
         val nowCheckMs = SystemClock.elapsedRealtime()
         if (nowCheckMs - lastKeyboardWindowCheckMs >= 100L) {
             lastKeyboardWindowCheckMs = nowCheckMs
-            // Fix (verified C6): test the SAME pixels the tap lands on. Gaze
-            // coords are already screen-normalized; hand coords pass through
-            // the dead-zone/gain mapping the dot and tap use.
             val kbdPx = if (isGaze) (x * screenWidth)
             else ActionDispatcher.normalizeToScreenX(x, screenWidth)
             val kbdPy = if (isGaze) (y * screenHeight)
@@ -2035,80 +2157,94 @@ class GestureControlAccessibilityService : AccessibilityService() {
             keyboardWindowOverCursor = isCursorOverKeyboardPixels(kbdPx, kbdPy)
         }
         if (keyboardWindowOverCursor) {
-            if (hoverActive) {
+            val resetHoverNow = synchronized(dwellStateLock) {
+                val wasHover = hoverActive
                 hoverActive = false
+                wasHover
+            }
+            if (resetHoverNow) {
                 serviceScope.launch(Dispatchers.Main) { cursorOverlay?.resetHover() }
             }
-            serviceScope.launch(Dispatchers.Main) { cursorOverlay?.setDwellProgress(0f) }
+            postDwellProgress(0f)
             return
         }
 
-        // Fix (verified E5): content moved under the stationary cursor during
-        // the dwell (dialog appeared, feed auto-advanced) — cancel, never tap
-        // the new content blindly. Restart the dwell on the new content.
+        // Fix (verified E5): content moved under the stationary cursor during the dwell.
+        val initialStamp = synchronized(dwellStateLock) { dwellContentStamp }
         if (currentPreferences.gesturesEnabled && currentPreferences.dwellEnabled &&
             stationarySinceMs > 0L && stillMs >= currentPreferences.dwellDurationMs - 50L
         ) {
             val currentStamp = contentStampAt(x, y, isGaze)
-            if (currentStamp != null && dwellContentStamp != null && currentStamp != dwellContentStamp) {
+            if (currentStamp != null && initialStamp != null && currentStamp != initialStamp) {
                 Timber.d("Dwell cancelled: content changed under the cursor")
                 recordBlockReason(BlockReason.PROTECTED_SCREEN_BLOCKED)
                 resetDwellState()
-                serviceScope.launch(Dispatchers.Main) { cursorOverlay?.setDwellProgress(0f) }
                 return
             }
         }
 
-        if (!hoverActive && stillMs >= HOVER_AFTER_MS) {
-            hoverActive = true
+        val shouldNotifyHover = synchronized(dwellStateLock) {
+            if (!hoverActive && stillMs >= HOVER_AFTER_MS) {
+                hoverActive = true
+                true
+            } else {
+                false
+            }
+        }
+        if (shouldNotifyHover) {
             serviceScope.launch(Dispatchers.Main) { cursorOverlay?.notifyHover() }
         }
 
-        if (currentPreferences.gesturesEnabled && currentPreferences.dwellEnabled && !dwellFired &&
-            fixationDwellAllowed && stillMs >= currentPreferences.dwellDurationMs
-        ) {
-            dwellFired = true
-            dwellFireX = x
-            dwellFireY = y
+        val fireNow: Boolean
+        val progressToShow: Float?
+        val playMidHaptic: Boolean
+        synchronized(dwellStateLock) {
+            if (currentPreferences.gesturesEnabled && currentPreferences.dwellEnabled && !dwellFired &&
+                fixationDwellAllowed && stillMs >= currentPreferences.dwellDurationMs
+            ) {
+                dwellFired = true
+                dwellFireX = x
+                dwellFireY = y
+                dwellMidHapticFired = false
+                fireNow = true
+                progressToShow = null
+                playMidHaptic = false
+            } else if (currentPreferences.gesturesEnabled && currentPreferences.dwellEnabled && !dwellFired &&
+                fixationDwellAllowed
+            ) {
+                val progress = (stillMs.toFloat() / currentPreferences.dwellDurationMs).coerceIn(0f, 1f)
+                fireNow = false
+                playMidHaptic = progress >= 0.5f && !dwellMidHapticFired
+                if (playMidHaptic) dwellMidHapticFired = true
+                progressToShow = progress
+            } else {
+                fireNow = false
+                playMidHaptic = false
+                progressToShow = null
+            }
+        }
+
+        if (fireNow) {
             performDwellHaptic(isClick = true)
-            dwellMidHapticFired = false
             actionDispatcher?.dispatchDwellTap(x, y, screenWidth, screenHeight, fromGaze = isGaze)
-            if (isGaze) {
-                adjustGazeDrift(x, y, gazeCursorX, gazeCursorY)
-            }
-            serviceScope.launch(Dispatchers.Main) { cursorOverlay?.setDwellProgress(0f) }
-        } else if (currentPreferences.gesturesEnabled && currentPreferences.dwellEnabled && !dwellFired &&
-            fixationDwellAllowed
-        ) {
-            val progress = (stillMs.toFloat() / currentPreferences.dwellDurationMs)
-                .coerceIn(0f, 1f)
-            if (progress >= 0.5f && !dwellMidHapticFired) {
-                dwellMidHapticFired = true
-                performDwellHaptic(isClick = false)
-            }
-            // Throttle dwell ring updates to ~30fps to avoid main-thread spam (fix #62).
-            // Fix (audit #10): the throttle was only a comment — every qualifying
-            // frame still hopped to the main thread. Time-gate it for real.
+            postDwellProgress(0f)
+        } else if (progressToShow != null) {
+            if (playMidHaptic) performDwellHaptic(isClick = false)
             val uiNow = SystemClock.elapsedRealtime()
             if (uiNow - lastDwellUiUpdateMs >= 33L) {
                 lastDwellUiUpdateMs = uiNow
-                serviceScope.launch(Dispatchers.Main) {
-                    cursorOverlay?.setDwellProgress(progress)
-                }
+                postDwellProgress(progressToShow)
             }
         }
     }
 
     /**
      * Checks whether the cursor PIXEL coordinates fall inside an active Input
-     * Method (soft keyboard) window. Dwell clicks are suspended over keyboards
-     * to prevent accidental typing. Fix (verified C6): callers pass the same
-     * mapped pixels the visual dot and the tap use (hand coords go through the
-     * dead-zone/gain mapping; gaze coords are already direct), instead of raw
-     * normalized coordinates that were ~10% off from the real tap point.
+     * Method (soft keyboard) window. Dwell and blink clicks are suspended over
+     * keyboards to prevent accidental typing.
      */
     private fun isCursorOverKeyboardPixels(pxIn: Float, pyIn: Float): Boolean {
-        if (screenWidth <= 0 || screenHeight <= 0) return false
+        if (!pxIn.isFinite() || !pyIn.isFinite() || screenWidth <= 0 || screenHeight <= 0) return false
         val px = pxIn.toInt()
         val py = pyIn.toInt()
         return try {
@@ -2124,20 +2260,20 @@ class GestureControlAccessibilityService : AccessibilityService() {
                 }
             }
             false
-        } catch (_: Throwable) {
+        } catch (_: Exception) {
             false
         }
     }
 
     /**
      * Fix (verified E5): a cheap fingerprint of what is under the cursor — the
-     * containing window's package/type/bounds plus the deepest node's class
-     * and action flags. Reads accessibility windows at most twice per dwell
+     * containing non-overlay window's package/type/bounds plus the deepest node's
+     * class and action flags. Reads accessibility windows at most twice per dwell
      * (start + fire), so binder cost is negligible while a content swap under
      * a stationary gaze becomes detectable.
      */
     private fun contentStampAt(normX: Float, normY: Float, isGaze: Boolean): String? {
-        if (screenWidth <= 0 || screenHeight <= 0) return null
+        if (!normX.isFinite() || !normY.isFinite() || screenWidth <= 0 || screenHeight <= 0) return null
         val px = if (isGaze) (normX * screenWidth)
         else ActionDispatcher.normalizeToScreenX(normX, screenWidth)
         val py = if (isGaze) (normY * screenHeight)
@@ -2148,16 +2284,27 @@ class GestureControlAccessibilityService : AccessibilityService() {
             var windowPart = ""
             for (w in list) {
                 w ?: continue
+                if (w.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY ||
+                    w.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_MAGNIFICATION_OVERLAY
+                ) continue
                 w.getBoundsInScreen(rect)
                 if (rect.contains(px.toInt(), py.toInt())) {
-                    windowPart = "${w.root?.packageName ?: ""}|${w.type}|$rect|${w.root?.childCount ?: -1}"
+                    val root = w.root
+                    try {
+                        windowPart = "${root?.packageName ?: ""}|${w.type}|$rect|${root?.childCount ?: -1}"
+                    } finally {
+                        if (root != null && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                            @Suppress("DEPRECATION")
+                            root.recycle()
+                        }
+                    }
                     break
                 }
             }
             if (windowPart.isEmpty()) return null
             val node = CursorHitTester.hitTest(list, px, py, packageName)
             "$windowPart#${node?.className}#${node?.isClickable}#${node?.hasClickAction}#${node?.isEditable}"
-        } catch (_: Throwable) {
+        } catch (_: Exception) {
             null
         }
     }

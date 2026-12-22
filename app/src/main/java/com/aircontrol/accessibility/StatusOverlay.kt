@@ -90,9 +90,23 @@ class StatusOverlay(
     // Previously cached at construction time, which broke on foldable devices or
     // when display scaling changed. Now refreshed on each layout pass.
     private val screenWidth: Int
-        get() = context.resources.displayMetrics.widthPixels
+        get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            windowManager.currentWindowMetrics.bounds.width()
+        } else {
+            val metrics = android.util.DisplayMetrics()
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay.getRealMetrics(metrics)
+            metrics.widthPixels
+        }
     private val screenHeight: Int
-        get() = context.resources.displayMetrics.heightPixels
+        get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            windowManager.currentWindowMetrics.bounds.height()
+        } else {
+            val metrics = android.util.DisplayMetrics()
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay.getRealMetrics(metrics)
+            metrics.heightPixels
+        }
 
     // Current state & pose
     private var currentState = GestureEngineState.DISARMED
@@ -105,6 +119,7 @@ class StatusOverlay(
         if (currentState == state && isAdded) return
         currentState = state
         if (!isAdded) addView()
+        if (!isAdded) return
         updateAppearance()
     }
 
@@ -132,6 +147,7 @@ class StatusOverlay(
      */
     fun showHint(text: String) {
         if (!isAdded) addView()
+        if (!isAdded) return
         val hint = hintView ?: return
         val generation = ++hintGeneration
         hint.text = text
@@ -160,7 +176,7 @@ class StatusOverlay(
     fun remove() {
         clearHint()
         try {
-            statusView?.let { windowManager.removeView(it) }
+            statusView?.let { windowManager.removeViewImmediate(it) }
         } catch (_: Exception) {
             // View not attached
         }
@@ -179,6 +195,8 @@ class StatusOverlay(
         val container = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = android.view.Gravity.CENTER
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -227,26 +245,28 @@ class StatusOverlay(
             updateAppearance()
         } catch (e: Exception) {
             Timber.e("Failed to add status overlay: %s", e.message)
+            statusView = null
+            labelView = null
+            hintView = null
+            isAdded = false
         }
     }
 
+    @SuppressLint("RtlHardcoded")
     private fun createLayoutParams(): WindowManager.LayoutParams {
-        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
-        } else {
-            @Suppress("DEPRECATION")
-            WindowManager.LayoutParams.TYPE_SYSTEM_ALERT
-        }
-
         return WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
-            type,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT,
         ).apply {
-            gravity = Gravity.TOP or Gravity.START
+            gravity = Gravity.TOP or Gravity.LEFT
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            }
             x = posX
             y = posY
         }

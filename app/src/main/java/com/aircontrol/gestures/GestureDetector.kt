@@ -12,11 +12,6 @@ import com.aircontrol.gesture.model.MultiHandInput
 import com.aircontrol.gesture.model.Pose
 import com.aircontrol.tracking.HandFrame
 import com.aircontrol.tracking.TrackedHand
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -24,15 +19,18 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import timber.log.Timber
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
-import java.util.concurrent.locks.ReentrantLock
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.concurrent.Volatile
+
+private val EMPTY_PER_HAND_STATES: StateFlow<Map<Int, HandGestureSnapshot>> =
+    MutableStateFlow<Map<Int, HandGestureSnapshot>>(emptyMap()).asStateFlow()
 
 /**
  * Bridges the Android tracking layer (HandFrame from MediaPipe)
@@ -55,7 +53,7 @@ interface GestureDetector : AutoCloseable {
     val pinchProximity: StateFlow<Float>
     /** Independent per-hand gesture state snapshots keyed by trackId. */
     val perHandStates: StateFlow<Map<Int, HandGestureSnapshot>>
-        get() = MutableStateFlow<Map<Int, HandGestureSnapshot>>(emptyMap())
+        get() = EMPTY_PER_HAND_STATES
     fun processHandFrame(frame: HandFrame)
     /** Suspending variant used by the realtime service so semantic backpressure never blocks a thread. */
     suspend fun processHandFrameSuspending(frame: HandFrame)
@@ -89,20 +87,17 @@ interface GestureDetector : AutoCloseable {
     fun reset()
 
     override fun close() {
-        // Default no-op; implementations should cancel their coroutine scope
+        // Default no-op; implementations should clean up engine resources
     }
 }
 
 @Singleton
 class GestureDetectorImpl @Inject constructor() : GestureDetector {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-
     private val engineRef = AtomicReference(GestureEngine(GestureEngineConfig()))
     private val engine: GestureEngine get() = engineRef.get()
 
-    private val frameSerial = ReentrantLock()
-    private var engineEventsJob: Job? = null
+    private val frameMutex = Mutex()
     @Volatile
     private var currentSensitivity: Int = 70
 
@@ -148,7 +143,6 @@ class GestureDetectorImpl @Inject constructor() : GestureDetector {
     private var lastRecordedHoldReason: String? = null
 
     init {
-        collectEngineEvents()
         if (debugInstrumentation) attachSwipeDecisionHook()
     }
 
@@ -198,10 +192,13 @@ class GestureDetectorImpl @Inject constructor() : GestureDetector {
     }
 
     override suspend fun processHandFrameSuspending(frame: HandFrame) {
-        frameSerial.lock()
-        try {
-            if (frame.hands.size <= 1 && frame.primaryTrackId != null) {
-                val input = frame.toHandInput()
+        frameMutex.withLock {
+            if (frame.hands.size <= 1) {
+                val input = if (frame.hands.size == 1 && frame.primaryTrackId == null) {
+                    frame.hands[0].toHandInput()
+                } else {
+                    frame.toHandInput()
+                }
                 engine.processFrameSuspending(input)
             } else {
                 val multiInput = frame.toMultiHandInput()
@@ -216,63 +213,43 @@ class GestureDetectorImpl @Inject constructor() : GestureDetector {
             _pinchProximity.value = engine.pinchProximity.value
             _perHandStates.value = engine.perHandStates.value
             if (debugInstrumentation) publishSwipeDebug()
-        } finally {
-            frameSerial.unlock()
         }
     }
 
     override fun updateSensitivity(sensitivity: Int) {
-        frameSerial.lock()
-        try {
-            val clamped = sensitivity.coerceIn(0, 100)
-            if (clamped == currentSensitivity) return
-            Timber.i("Updating gesture engine sensitivity to %d (without engine recreation)", clamped)
-            currentSensitivity = clamped
-            engine.updateSensitivity(clamped)
-        } finally {
-            frameSerial.unlock()
-        }
+        val clamped = sensitivity.coerceIn(0, 100)
+        if (clamped == currentSensitivity) return
+        Timber.i("Updating gesture engine sensitivity to %d (without engine recreation)", clamped)
+        currentSensitivity = clamped
+        engine.updateSensitivity(clamped)
     }
 
     override fun updateCustomTemplates(templates: List<LandmarkTemplate>) {
-        frameSerial.lock()
-        try { engine.updateCustomTemplates(templates.toList()) }
-        finally { frameSerial.unlock() }
+        engine.updateCustomTemplates(templates.toList())
     }
 
     override fun updateSwipeRequiresOpenHand(requiresOpenHand: Boolean) {
-        frameSerial.lock()
-        try {
-            Timber.i("Updating swipe pose gate: requiresOpenHand=%s", requiresOpenHand)
-            engine.updateSwipeRequiresOpenHand(requiresOpenHand)
-        } finally { frameSerial.unlock() }
+        Timber.i("Updating swipe pose gate: requiresOpenHand=%s", requiresOpenHand)
+        engine.updateSwipeRequiresOpenHand(requiresOpenHand)
     }
 
     override fun updatePalmHomeEnabled(enabled: Boolean) {
-        frameSerial.lock()
-        try { engine.updatePalmHomeEnabled(enabled) }
-        finally { frameSerial.unlock() }
+        engine.updatePalmHomeEnabled(enabled)
     }
 
     override fun updateCalibration(handSizeMm: Float, pinchDistanceMm: Float) {
-        frameSerial.lock()
-        try { engine.updateCalibration(handSizeMm, pinchDistanceMm) }
-        finally { frameSerial.unlock() }
+        engine.updateCalibration(handSizeMm, pinchDistanceMm)
     }
 
     override fun reset() {
-        frameSerial.lock()
-        try {
-            engine.reset()
-            resetStateFlows()
-        } finally { frameSerial.unlock() }
+        runBlocking {
+            frameMutex.withLock {
+                engine.reset()
+                resetStateFlows()
+            }
+        }
         if (debugInstrumentation) clearSwipeDebug()
         Timber.d("Gesture detector reset")
-    }
-
-    private fun collectEngineEvents() {
-        engineEventsJob?.cancel()
-        engineEventsJob = null
     }
 
     private fun clearSwipeDebug() {
@@ -295,10 +272,14 @@ class GestureDetectorImpl @Inject constructor() : GestureDetector {
     }
 
     override fun close() {
-        frameSerial.lock()
-        try { engine.stop() } finally { frameSerial.unlock() }
-        scope.cancel()
-        Timber.d("GestureDetector closed and scope cancelled")
+        runBlocking {
+            frameMutex.withLock {
+                engine.stop()
+                resetStateFlows()
+            }
+        }
+        if (debugInstrumentation) clearSwipeDebug()
+        Timber.d("GestureDetector closed")
     }
 
     private fun HandFrame.toHandInput(): HandInput {

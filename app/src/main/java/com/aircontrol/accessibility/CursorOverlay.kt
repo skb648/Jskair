@@ -42,7 +42,8 @@ class CursorOverlay(
 ) {
 
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-    private val density = context.resources.displayMetrics.density
+    private val density: Float
+        get() = context.resources.displayMetrics.density
 
     private var containerView: FrameLayout? = null
     private var cursorView: CursorDotView? = null
@@ -189,6 +190,7 @@ class CursorOverlay(
     fun show() {
         if (!isAdded) {
             addView()
+            if (!isAdded) return
         }
         when (visibilityMachine.onShowRequest()) {
             CursorVisibilityAction.START_FADE_IN -> {
@@ -270,7 +272,7 @@ class CursorOverlay(
         stopVsyncLoop()
         cancelViewAnimation()
         try {
-            containerView?.let { windowManager.removeView(it) }
+            containerView?.let { windowManager.removeViewImmediate(it) }
         } catch (_: Exception) {
             // View not attached
         }
@@ -293,8 +295,10 @@ class CursorOverlay(
         }
         val size = CursorGeometry.viewSizePx(density)
         val container = FrameLayout(context).apply {
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
             clipChildren = false
             clipToPadding = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             addView(dot, FrameLayout.LayoutParams(size, size))
         }
 
@@ -310,14 +314,8 @@ class CursorOverlay(
         }
     }
 
+    @SuppressLint("RtlHardcoded")
     private fun createLayoutParams(): WindowManager.LayoutParams {
-        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
-        } else {
-            @Suppress("DEPRECATION")
-            WindowManager.LayoutParams.TYPE_SYSTEM_ALERT
-        }
-
         val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
@@ -327,11 +325,11 @@ class CursorOverlay(
         return WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
-            type,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             flags,
             PixelFormat.TRANSLUCENT,
         ).apply {
-            gravity = Gravity.TOP or Gravity.START
+            gravity = Gravity.TOP or Gravity.LEFT
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 layoutInDisplayCutoutMode =
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS

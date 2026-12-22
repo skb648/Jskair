@@ -28,7 +28,7 @@ internal data class CursorRect(
     val bottom: Int,
 ) {
     fun contains(x: Int, y: Int): Boolean =
-        x >= left && x <= right && y >= top && y <= bottom
+        x >= left && x < right && y >= top && y < bottom
 
     companion object {
         val EMPTY = CursorRect(0, 0, 0, 0)
@@ -40,10 +40,15 @@ internal interface CursorHitNodeSource {
     /** Screen bounds; [null] means "no usable bounds" (pruned immediately). */
     val bounds: CursorRect?
     val childCount: Int
+    val isVisibleToUser: Boolean
+        get() = true
     fun childAt(index: Int): CursorHitNodeSource?
 
     /** Reads ONLY scalar facts into an immutable snapshot. */
     fun snapshot(): CursorNodeSnapshot
+
+    /** Releases any underlying platform node (no-op for pure JVM fakes). */
+    fun close() {}
 }
 
 /** A top-level accessibility window. */
@@ -93,18 +98,22 @@ internal object BoundedCursorTreeWalk {
         if (!CursorGeometry.isUsable(x, y)) return null
         val px = x.roundToInt()
         val py = y.roundToInt()
-        var visits = 0
+        val visits = intArrayOf(0)
         for (window in windows) {
             if (window.isOverlayLike) continue
             val root = window.root ?: continue
-            visits++
-            if (visits > MAX_VISITS) return null
-            when (val walk = descend(root, px, py, depth = 0, visits = intArrayOf(visits))) {
-                is Walk.Hit -> return walk.snapshot
-                // Depth-cap misses: try the next window.
-                Walk.Miss -> Unit
-                // Budget exhausted: stop everything.
-                Walk.Exhausted -> return null
+            try {
+                visits[0]++
+                if (visits[0] > MAX_VISITS) return null
+                when (val walk = descend(root, px, py, depth = 0, visits = visits)) {
+                    is Walk.Hit -> return walk.snapshot
+                    // Depth-cap or visibility misses: try the next window.
+                    Walk.Miss -> Unit
+                    // Budget exhausted: stop everything.
+                    Walk.Exhausted -> return null
+                }
+            } finally {
+                root.close()
             }
         }
         return null
@@ -123,6 +132,7 @@ internal object BoundedCursorTreeWalk {
         // unreachable within the cap, but siblings at shallower depth may still
         // contain a valid deepest hit.
         if (depth > MAX_DEPTH) return Walk.Miss
+        if (!node.isVisibleToUser) return Walk.Miss
         val bounds = node.bounds ?: return Walk.Miss
         if (!bounds.contains(px, py)) return Walk.Miss
 
@@ -130,12 +140,16 @@ internal object BoundedCursorTreeWalk {
         if (children > 0) {
             for (i in children - 1 downTo 0) {
                 val child = node.childAt(i) ?: continue
-                visits[0]++
-                if (visits[0] > MAX_VISITS) return Walk.Exhausted
-                when (val deeper = descend(child, px, py, depth + 1, visits)) {
-                    is Walk.Hit -> return deeper
-                    Walk.Exhausted -> return Walk.Exhausted
-                    Walk.Miss -> Unit // try the next sibling
+                try {
+                    visits[0]++
+                    if (visits[0] > MAX_VISITS) return Walk.Exhausted
+                    when (val deeper = descend(child, px, py, depth + 1, visits)) {
+                        is Walk.Hit -> return deeper
+                        Walk.Exhausted -> return Walk.Exhausted
+                        Walk.Miss -> Unit // try the next sibling
+                    }
+                } finally {
+                    child.close()
                 }
             }
         }
