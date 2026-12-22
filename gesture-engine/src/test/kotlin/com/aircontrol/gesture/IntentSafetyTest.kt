@@ -36,8 +36,8 @@ class IntentSafetyTest {
         assertTrue("expected CursorMoved events during arming/armed", moves.size >= 2)
         val first = moves.last { it.timestampMs == 220L }
         val second = moves.last { it.timestampMs == 260L }
-        assertEquals(first.cursorX, second.cursorX, 1e-4f)
-        assertEquals(first.cursorY, second.cursorY, 1e-4f)
+        assertEquals(first.x, second.x, 1e-4f)
+        assertEquals(first.y, second.y, 1e-4f)
         job.cancel()
     }
 

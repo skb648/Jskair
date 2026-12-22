@@ -639,8 +639,8 @@ class GestureEngineFixesTest {
         assertTrue(
             "all emitted cursor positions must remain finite and in [0, 1]",
             events.filterIsInstance<GestureEvent.CursorMoved>().all {
-                it.cursorX.isFinite() && it.cursorY.isFinite() &&
-                    it.cursorX in 0f..1f && it.cursorY in 0f..1f
+                it.x.isFinite() && it.y.isFinite() &&
+                    it.x in 0f..1f && it.y in 0f..1f
             },
         )
         assertEquals(

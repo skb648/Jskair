@@ -104,7 +104,7 @@ class AuditHardeningRegressionTest {
         assertTrue(
             "CursorMoved must remain finite after a partial NaN frame",
             events.filterIsInstance<GestureEvent.CursorMoved>().all {
-                it.cursorX.isFinite() && it.cursorY.isFinite()
+                it.x.isFinite() && it.y.isFinite()
             },
         )
         job.cancel()
