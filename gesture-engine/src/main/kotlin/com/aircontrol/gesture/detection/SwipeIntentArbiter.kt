@@ -233,7 +233,7 @@ class SwipeIntentArbiter(
             evidence.pathEfficiency >= PATH_EFFICIENCY_MIN &&
             evidence.headingDriftDeg <= MAX_HEADING_DRIFT_DEG &&
             direction != null
-        if (valid && direction != null) {
+        if (valid) {
             if (directionalSinceMs < 0L || candidateDirection != direction) {
                 directionalSinceMs = nowMs
                 candidateDirection = direction
