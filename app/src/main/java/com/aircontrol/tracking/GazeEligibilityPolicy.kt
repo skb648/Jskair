@@ -12,6 +12,8 @@ data class GazeUncertainty(
     val modelAbsent: Boolean,
     /** Number of usable eyes that contributed to the current gaze sample. */
     val eyesUsed: Int = 0,
+    /** Optional head roll angle in degrees for roll-tilt gating. */
+    val rollDeg: Float? = null,
 ) {
     val eyesCorrupted: Boolean get() = !eyeQuality.isFinite() || eyeQuality < GazeEligibilityPolicy.SEVERE_EYE_CORRUPTION
 }
@@ -41,6 +43,8 @@ object GazeEligibilityPolicy {
     const val SEVERE_EYE_CORRUPTION = 0.15f
     const val ACTION_HEAD_LIMIT_DEG = 45f
     const val VISIBLE_HEAD_LIMIT_DEG = 60f
+    const val ACTION_ROLL_LIMIT_DEG = 45f
+    const val VISIBLE_ROLL_LIMIT_DEG = 60f
     const val MODEL_QUALITY_FLOOR = 0.35f
     const val BINOCULAR_DISAGREEMENT_FLOOR = 0.25f
     const val CALIBRATION_MIN_EAR = 0.16f
@@ -54,17 +58,24 @@ object GazeEligibilityPolicy {
 
         if (!u.eyeQuality.isFinite() || !u.binocularAgreement.isFinite() ||
             u.poseConfidence?.isFinite() == false || u.headAngleDeg?.isFinite() == false ||
-            u.modelQuality?.isFinite() == false
+            u.rollDeg?.isFinite() == false || u.modelQuality?.isFinite() == false
         ) {
             return Decision(GazeEligibility.NOTHING, GazeDiagnostics.RejectionReason.INVALID_FEATURE_VECTOR)
+        }
+
+        if (u.eyesUsed !in 1..2) {
+            return Decision(GazeEligibility.NOTHING, GazeDiagnostics.RejectionReason.LOW_EYE_QUALITY)
         }
 
         if (u.eyesCorrupted) {
             return Decision(GazeEligibility.NOTHING, GazeDiagnostics.RejectionReason.LOW_EYE_QUALITY)
         }
 
-        val canShow = u.eyeQuality >= VISIBLE_QUALITY &&
-            (u.headAngleDeg == null || u.headAngleDeg <= VISIBLE_HEAD_LIMIT_DEG)
+        val absHeadAngle = u.headAngleDeg?.let { kotlin.math.abs(it) }
+        val absRoll = u.rollDeg?.let { kotlin.math.abs(it) }
+        val headTooTurnedToShow = absHeadAngle != null && absHeadAngle > VISIBLE_HEAD_LIMIT_DEG
+        val rollTooTiltedToShow = absRoll != null && absRoll > VISIBLE_ROLL_LIMIT_DEG
+        val canShow = u.eyeQuality >= VISIBLE_QUALITY && !headTooTurnedToShow && !rollTooTiltedToShow
         if (!canShow) {
             return Decision(
                 GazeEligibility.UPDATE_ONLY,
@@ -76,7 +87,8 @@ object GazeEligibilityPolicy {
             )
         }
 
-        val headTooTurnedToAct = u.headAngleDeg != null && u.headAngleDeg > ACTION_HEAD_LIMIT_DEG
+        val headTooTurnedToAct = absHeadAngle != null && absHeadAngle > ACTION_HEAD_LIMIT_DEG
+        val rollTooTiltedToAct = absRoll != null && absRoll > ACTION_ROLL_LIMIT_DEG
         val modelUnreliable = !u.modelAbsent && (u.modelQuality ?: 0f) < MODEL_QUALITY_FLOOR
         val disagreement = u.binocularAgreement < BINOCULAR_DISAGREEMENT_FLOOR
         val poseUnreliable = !u.poseValid || (u.poseConfidence ?: 0f) < ACTION_POSE_CONFIDENCE_FLOOR
@@ -84,6 +96,7 @@ object GazeEligibilityPolicy {
 
         val canAct = u.eyeQuality >= ACTION_QUALITY &&
             !headTooTurnedToAct &&
+            !rollTooTiltedToAct &&
             !modelUnreliable &&
             !disagreement &&
             !poseUnreliable &&
@@ -96,25 +109,28 @@ object GazeEligibilityPolicy {
                 GazeEligibility.VISIBLE,
                 when {
                     u.eyeQuality < ACTION_QUALITY -> GazeDiagnostics.RejectionReason.CONFIDENCE_REJECTED
-                    poseUnreliable || headTooTurnedToAct -> GazeDiagnostics.RejectionReason.LOW_POSE_QUALITY
+                    poseUnreliable || headTooTurnedToAct || rollTooTiltedToAct -> GazeDiagnostics.RejectionReason.LOW_POSE_QUALITY
                     modelUnreliable -> GazeDiagnostics.RejectionReason.MODEL_REJECTED
-                    disagreement || notBilateral -> GazeDiagnostics.RejectionReason.INVALID_FEATURE_VECTOR
                     else -> GazeDiagnostics.RejectionReason.INVALID_FEATURE_VECTOR
                 },
             )
         }
     }
 
-    fun calibrationEligible(u: GazeUncertainty, eyeOpenness: Float): Boolean =
-        u.faceDetected &&
-            u.eyesUsed == 2 &&
-            u.poseValid &&
-            u.eyeQuality.isFinite() &&
-            u.binocularAgreement.isFinite() &&
-            eyeOpenness.isFinite() &&
+    fun calibrationEligible(u: GazeUncertainty, eyeOpenness: Float): Boolean {
+        if (!u.faceDetected || u.eyesUsed != 2 || !u.poseValid) return false
+        if (!u.eyeQuality.isFinite() || !u.binocularAgreement.isFinite() || !eyeOpenness.isFinite()) return false
+        if (u.poseConfidence?.isFinite() == false || u.headAngleDeg?.isFinite() == false || u.rollDeg?.isFinite() == false) {
+            return false
+        }
+        val poseOk = (u.poseConfidence ?: 0f) >= ACTION_POSE_CONFIDENCE_FLOOR
+        val headOk = u.headAngleDeg == null || kotlin.math.abs(u.headAngleDeg) <= ACTION_HEAD_LIMIT_DEG
+        val rollOk = u.rollDeg == null || kotlin.math.abs(u.rollDeg) <= ACTION_ROLL_LIMIT_DEG
+        return poseOk && headOk && rollOk &&
             u.eyeQuality >= ACTION_QUALITY &&
             eyeOpenness > CALIBRATION_MIN_EAR &&
             u.binocularAgreement >= CALIBRATION_AGREEMENT
+    }
 
     data class Decision(
         val eligibility: GazeEligibility,

@@ -51,12 +51,12 @@ internal class GpuCrashGuard(context: Context, private val key: String) {
 
     fun markFailed() {
         pending = false
-        prefs?.edit()?.putBoolean("${key}_blocked", true)?.putBoolean("${key}_pending", false)?.apply()
+        prefs?.edit()?.putBoolean("${key}_blocked", true)?.putBoolean("${key}_pending", false)?.commit()
     }
 
     private fun clearPending() {
         pending = false
-        prefs?.edit()?.putBoolean("${key}_pending", false)?.apply()
+        prefs?.edit()?.putBoolean("${key}_pending", false)?.commit()
     }
 
     companion object {

@@ -25,23 +25,24 @@ class InFlightGate(private val timeoutMs: Long = DEFAULT_TIMEOUT_MS) {
     private val reservation = AtomicReference<Reservation?>(null)
     private val nextToken = AtomicLong(0L)
 
-    @Volatile private var submissions = 0L
-    @Volatile private var refusals = 0L
-    @Volatile private var stalledObservations = 0L
+    private val submissions = AtomicLong(0L)
+    private val refusals = AtomicLong(0L)
+    private val stalledObservations = AtomicLong(0L)
 
     /** Reserves the single in-flight slot and returns a unique token for this submission. */
     fun tryReserve(nowMs: Long): Long? {
         if (reservation.get() != null) {
-            refusals++
-            if (isStalled(nowMs)) stalledObservations++
+            refusals.incrementAndGet()
+            if (isStalled(nowMs)) stalledObservations.incrementAndGet()
             return null
         }
         val candidate = Reservation(nextToken.incrementAndGet(), nowMs)
         return if (reservation.compareAndSet(null, candidate)) {
-            submissions++
+            submissions.incrementAndGet()
             candidate.token
         } else {
-            refusals++
+            refusals.incrementAndGet()
+            if (isStalled(nowMs)) stalledObservations.incrementAndGet()
             null
         }
     }
@@ -64,7 +65,7 @@ class InFlightGate(private val timeoutMs: Long = DEFAULT_TIMEOUT_MS) {
     /** Clears the current owner during graph teardown and returns its token, if any. */
     fun reset(): Long? = reservation.getAndSet(null)?.token
 
-    fun stats(): Stats = Stats(submissions, refusals, stalledObservations)
+    fun stats(): Stats = Stats(submissions.get(), refusals.get(), stalledObservations.get())
 
     data class Stats(val submitted: Long, val refused: Long, val stalled: Long) {
         /** Compatibility name for telemetry; this is an observation, never a reclaim. */

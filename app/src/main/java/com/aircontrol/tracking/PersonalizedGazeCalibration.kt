@@ -122,21 +122,21 @@ object RobustCalibrationSampleAggregator {
             val medians = componentMedian(ordered.map { it.features.values })
             val scales = FloatArray(GazeCalibrationFeatureSchema.DIMENSION) { dimension ->
                 val absoluteDeviations = ordered.map { abs(it.features.values[dimension] - medians[dimension]) }
-                max(1e-4f, median(absoluteDeviations) * 1.4826f)
+                val floor = if (dimension in 17..19) 1e-2f else 1e-4f
+                max(floor, median(absoluteDeviations) * 1.4826f)
             }
             val distances = ordered.map { sample -> robustDistance(sample.features.values, medians, scales) }
             val medianDistance = median(distances)
-            // Fix (compile): Double * Float mixes operand types — keep the whole
-            // expression in Double so max(Double, Double) applies.
             val mad = max(1e-4, median(distances.map { abs(it - medianDistance) }) * 1.4826)
             val limit = max(3.5, medianDistance + 3.5 * mad)
             ordered.forEachIndexed { index, sample ->
-                if (sample.quality >= 0.20f && distances[index] <= limit) retained += sample else rejected += sample
+                if (sample.quality >= MIN_ROBUST_QUALITY && distances[index] <= limit) retained += sample else rejected += sample
             }
         }
         return RobustCalibrationSamples(retained.sortedWith(sampleComparator), rejected.sortedWith(sampleComparator))
     }
 
+    private const val MIN_ROBUST_QUALITY = 0.45f
     private val sampleComparator = compareBy<CalibrationSample>({ it.target.ordinal }, { it.timestampMs }, { stableHash(it) })
 
     private fun stableHash(sample: CalibrationSample): Long = sample.features.values.fold(sample.timestampMs) { acc, value ->
@@ -216,8 +216,19 @@ data class CalibrationMetrics(
     init {
         require(meanNormalizedError.isFinite() && medianNormalizedError.isFinite() && p95NormalizedError.isFinite() && maxNormalizedError.isFinite())
         require(horizontalMae.isFinite() && verticalMae.isFinite())
-        require(sampleCount >= 0 && validationSampleCount >= 0)
-        require(listOfNotNull(meanPixelError, medianPixelError, p95PixelError, maxPixelError).all { it.isFinite() })
+        require(meanNormalizedError >= 0.0 && medianNormalizedError >= 0.0 && p95NormalizedError >= 0.0 && maxNormalizedError >= 0.0)
+        require(horizontalMae >= 0.0 && verticalMae >= 0.0)
+        require(medianNormalizedError <= p95NormalizedError + 1e-9 && p95NormalizedError <= maxNormalizedError + 1e-9)
+        require(meanNormalizedError <= maxNormalizedError + 1e-9)
+        require(sampleCount >= 0 && validationSampleCount in 0..sampleCount)
+        val pixelFields = listOf(meanPixelError, medianPixelError, p95PixelError, maxPixelError)
+        val presentCount = pixelFields.count { it != null }
+        require(presentCount == 0 || presentCount == 4) { "pixel error metrics must be all present or all null" }
+        if (presentCount == 4) {
+            val nonNull = pixelFields.filterNotNull()
+            require(nonNull.all { it.isFinite() && it >= 0.0 })
+            require(medianPixelError!! <= p95PixelError!! + 1e-6 && p95PixelError <= maxPixelError!! + 1e-6)
+        }
     }
 
     /**
@@ -230,13 +241,19 @@ data class CalibrationMetrics(
         screenHeightMm: Double = DEFAULT_TABLET_HEIGHT_MM,
     ): Pair<Double, Double> {
         require(viewingDistanceMm > 0.0 && screenWidthMm > 0.0 && screenHeightMm > 0.0)
-        val diagMm = sqrt(screenWidthMm * screenWidthMm + screenHeightMm * screenHeightMm) / sqrt(2.0)
-        val meanMm = sqrt(
+        // Use geometric mean display scale for radial normalized error instead of combining
+        // marginal MAEs (which underestimates diagonal errors).
+        val effectivePanelMm = sqrt(screenWidthMm * screenHeightMm)
+        val axisMm = sqrt(
             (horizontalMae * screenWidthMm) * (horizontalMae * screenWidthMm) +
                 (verticalMae * screenHeightMm) * (verticalMae * screenHeightMm),
-        ).coerceAtLeast(meanNormalizedError * diagMm * 0.7)
-        val scaleRatio = if (meanNormalizedError > 1e-6) p95NormalizedError / meanNormalizedError else 1.0
-        val p95Mm = meanMm * scaleRatio
+        )
+        val meanMm = max(axisMm, meanNormalizedError * effectivePanelMm)
+        val p95Mm = if (meanNormalizedError > 1e-6) {
+            max(meanMm * (p95NormalizedError / meanNormalizedError), p95NormalizedError * effectivePanelMm)
+        } else {
+            p95NormalizedError * effectivePanelMm
+        }
         val meanDeg = Math.toDegrees(kotlin.math.atan2(meanMm, viewingDistanceMm))
         val p95Deg = Math.toDegrees(kotlin.math.atan2(p95Mm, viewingDistanceMm))
         return meanDeg to p95Deg
@@ -261,24 +278,13 @@ object TargetBalancedValidationSplit {
         samples.groupBy { it.target }.toSortedMap(compareBy { it.ordinal }).forEach { (_, group) ->
             val ordered = group.sortedWith(compareBy({ it.timestampMs }, { it.features.values.contentHashCode() }))
             if (ordered.size < 2) train += ordered else {
-                val validationCount = min(ordered.size - 1, max(1, ceil(ordered.size * validationFraction).toInt()))
-                // Fix (audit #1): validation used to be the contiguous TAIL of
-                // each target's fixation — the last ~20% of "user stares at the
-                // same dot" — which is nearly the same eye/head/lighting state as
-                // the training head. Metrics then measured "can the model
-                // reproduce the end of this fixation", not "can it predict a new
-                // one". Interleave instead: take every Nth sample so validation
-                // points are spread across the whole fixation window.
-                val step = (ordered.size / validationCount).coerceAtLeast(1)
-                val picked = ordered.filterIndexed { i, _ -> (i + 1) % step == 0 }
-                if (picked.size == validationCount) {
-                    validation += picked
-                    train += ordered.filterIndexed { i, _ -> (i + 1) % step != 0 }
-                } else {
-                    // Safety net for odd sizes: keep the old tail behaviour
-                    // rather than emitting a wrong split shape.
-                    validation += ordered.takeLast(validationCount)
-                    train += ordered.dropLast(validationCount)
+                val n = ordered.size
+                val validationCount = min(n - 1, max(1, ceil(n * validationFraction).toInt()))
+                // Bresenham-style evenly spaced selection guarantees exactly validationCount
+                // samples spread across the entire fixation window for every (n, validationCount).
+                for (i in 0 until n) {
+                    val isVal = ((i + 1) * validationCount) / n > (i * validationCount) / n
+                    if (isVal) validation += ordered[i] else train += ordered[i]
                 }
             }
         }
@@ -330,11 +336,7 @@ data class PersonalizedGazeCalibrationModel(
 
     fun predict(features: CalibrationFeatureVector): Pair<Float, Float> {
         if (features.schemaVersion != featureSchemaVersion) throw CalibrationFitException("incompatible feature schema")
-        val basis = if (modelType == LINEAR_MODEL_TYPE) {
-            LinearPolynomialFeatures.expand(standardization.transform(features.values))
-        } else {
-            QuadraticPolynomialFeatures.expand(standardization.transform(features.values))
-        }
+        val basis = expandBasis(modelType, standardization.transform(features.values))
         val x = dot(coefficientsX, basis)
         val y = dot(coefficientsY, basis)
         if (!x.isFinite() || !y.isFinite()) throw CalibrationFitException("non-finite prediction")
@@ -390,14 +392,6 @@ object PersonalizedGazeCalibrationFitter {
         if (samples.map { it.target }.toSet().size != CalibrationTarget.entries.size) throw CalibrationFitException("all 9 targets require retained samples")
         val split = TargetBalancedValidationSplit.split(samples, validationFraction)
         if (!split.isValid) throw CalibrationFitException("validation split is empty")
-        // Fix (audit #1/#32): pick the model the data can actually support.
-        // The quadratic basis has 300 coefficients over 23 features; fitting it
-        // from ~80–140 training observations memorizes the calibration session
-        // and generalizes badly ("center fine, corners wrong"). Ridge shrinks
-        // the coefficients but does not fix a structurally underdetermined
-        // basis, so fall back to the 24-parameter linear basis until there are
-        // enough observations (>1.3 per quadratic parameter) to justify the
-        // richer one.
         val modelType = if (split.training.size >= QUADRATIC_MIN_TRAINING_SAMPLES) {
             PersonalizedGazeCalibrationModel.MODEL_TYPE
         } else {
@@ -407,37 +401,45 @@ object PersonalizedGazeCalibrationFitter {
         val basis = split.training.map {
             PersonalizedGazeCalibrationModel.expandBasis(modelType, standardization.transform(it.features.values))
         }
-        val betaX = solveRidge(basis, split.training.map { it.targetX.toDouble() }, regularization)
-        val betaY = solveRidge(basis, split.training.map { it.targetY.toDouble() }, regularization)
+        val (betaX, betaY) = solveRidgePair(
+            basis = basis,
+            targetX = split.training.map { it.targetX.toDouble() },
+            targetY = split.training.map { it.targetY.toDouble() },
+            lambda = regularization,
+        )
         val trainingMetrics = metrics(split.training, modelType, standardization, betaX, betaY, screenWidthPx, screenHeightPx, false)
         val validationMetrics = metrics(split.validation, modelType, standardization, betaX, betaY, screenWidthPx, screenHeightPx, true)
         require(validationMetrics.validationSampleCount > 0) { "validation metrics unavailable" }
 
-        // Fix (audit #10/#11): one global error number can hide a broken screen
-        // region — "average is great, but the top-right is unusable" is exactly
-        // the calibration users call inaccurate. Gate on the WORST target's mean
-        // error across all retained samples; a bad corner fails the fit instead
-        // of shipping a model that cannot hit that corner.
-        val samplesByTarget = samples.groupBy { it.target }
+        if (!validationMetrics.p95NormalizedError.isFinite() ||
+            validationMetrics.p95NormalizedError > WORST_TARGET_MAX_NORMALIZED_ERROR
+        ) {
+            throw CalibrationFitException(
+                "validation p95 error too high (${java.util.Locale.US.let { String.format(it, "%.3f", validationMetrics.p95NormalizedError) }}) — recalibrate",
+            )
+        }
+
+        // Gate on held-out validation samples per target so an overfit training fit cannot hide a bad corner.
+        val valByTarget = split.validation.groupBy { it.target }
         var worstTarget: CalibrationTarget? = null
         var worstTargetError = 0.0
-        for ((target, targetSamples) in samplesByTarget) {
+        for ((target, targetSamples) in valByTarget) {
             var sum = 0.0
             for (sample in targetSamples) {
-                val basis = PersonalizedGazeCalibrationModel.expandBasis(modelType, standardization.transform(sample.features.values))
-                val dx = PersonalizedGazeCalibrationModel.dotPublic(betaX, basis) - sample.targetX
-                val dy = PersonalizedGazeCalibrationModel.dotPublic(betaY, basis) - sample.targetY
+                val sampleBasis = PersonalizedGazeCalibrationModel.expandBasis(modelType, standardization.transform(sample.features.values))
+                val dx = PersonalizedGazeCalibrationModel.dotPublic(betaX, sampleBasis) - sample.targetX
+                val dy = PersonalizedGazeCalibrationModel.dotPublic(betaY, sampleBasis) - sample.targetY
                 sum += sqrt(dx * dx + dy * dy)
             }
             val meanErr = sum / targetSamples.size
-            if (meanErr > worstTargetError) {
-                worstTargetError = meanErr
+            if (!meanErr.isFinite() || meanErr > worstTargetError) {
+                worstTargetError = if (meanErr.isFinite()) meanErr else Double.POSITIVE_INFINITY
                 worstTarget = target
             }
         }
-        if (worstTargetError > WORST_TARGET_MAX_NORMALIZED_ERROR) {
+        if (!worstTargetError.isFinite() || worstTargetError > WORST_TARGET_MAX_NORMALIZED_ERROR) {
             throw CalibrationFitException(
-                "screen region '${worstTarget}' error too high (${"%.3f".format(worstTargetError)}) — recalibrate",
+                "screen region '${worstTarget}' validation error too high (${String.format(java.util.Locale.US, "%.3f", worstTargetError)}) — recalibrate",
             )
         }
 
@@ -466,69 +468,110 @@ object PersonalizedGazeCalibrationFitter {
         val d = GazeCalibrationFeatureSchema.DIMENSION
         if (samples.isEmpty()) throw CalibrationFitException("no training samples")
         val means = DoubleArray(d)
-        for (sample in samples) for (i in 0 until d) means[i] += sample.features.values[i]
+        for (sample in samples) for (i in 0 until d) means[i] += sample.features.values[i].toDouble()
         for (i in 0 until d) means[i] /= samples.size
         val stds = DoubleArray(d)
         for (sample in samples) for (i in 0 until d) {
-            val delta = sample.features.values[i] - means[i].toFloat()
+            val delta = sample.features.values[i].toDouble() - means[i]
             stds[i] += delta * delta
         }
         for (i in 0 until d) {
             stds[i] = sqrt(stds[i] / max(1, samples.size - 1))
-            if (!stds[i].isFinite() || stds[i] < 1e-6) stds[i] = 1.0
+            if (!stds[i].isFinite() || stds[i] < MIN_FEATURE_STD) stds[i] = 1.0
         }
         return Standardization(means, stds)
     }
 
-    /** Solves (X'X + lambda I) beta = X'y using pivoted elimination; no unregularized inverse is used. */
-    private fun solveRidge(basis: List<DoubleArray>, target: List<Double>, lambda: Double): DoubleArray {
-        if (basis.isEmpty() || basis.size != target.size) throw CalibrationFitException("invalid regression dataset")
+    /**
+     * Solves (X'X + lambda * D) [betaX | betaY] = [X'x | X'y] in a single pivoted elimination pass.
+     * D = diag(0, 1, ..., 1) leaves the intercept beta[0] unpenalized.
+     */
+    private fun solveRidgePair(
+        basis: List<DoubleArray>,
+        targetX: List<Double>,
+        targetY: List<Double>,
+        lambda: Double,
+    ): Pair<DoubleArray, DoubleArray> {
+        if (basis.isEmpty() || basis.size != targetX.size || basis.size != targetY.size) {
+            throw CalibrationFitException("invalid regression dataset")
+        }
         val p = basis.first().size
-        if (basis.any { it.size != p || it.any { value -> !value.isFinite() } }) throw CalibrationFitException("invalid polynomial basis")
+        if (basis.any { it.size != p || it.any { value -> !value.isFinite() } }) {
+            throw CalibrationFitException("invalid polynomial basis")
+        }
         val a = Array(p) { DoubleArray(p) }
-        val b = DoubleArray(p)
+        val bx = DoubleArray(p)
+        val by = DoubleArray(p)
         for (r in basis.indices) {
             val row = basis[r]
-            val y = target[r]
-            if (!y.isFinite()) throw CalibrationFitException("non-finite regression target")
+            val yx = targetX[r]
+            val yy = targetY[r]
+            if (!yx.isFinite() || !yy.isFinite()) throw CalibrationFitException("non-finite regression target")
             for (i in 0 until p) {
-                b[i] += row[i] * y
+                bx[i] += row[i] * yx
+                by[i] += row[i] * yy
                 for (j in i until p) a[i][j] += row[i] * row[j]
             }
         }
         for (i in 0 until p) {
             for (j in 0 until i) a[i][j] = a[j][i]
-            a[i][i] += lambda
+            if (i >= 1) a[i][i] += lambda
         }
-        return gaussianSolve(a, b)
+        return gaussianSolvePair(a, bx, by)
     }
 
-    private fun gaussianSolve(matrix: Array<DoubleArray>, rhs: DoubleArray): DoubleArray {
-        val n = rhs.size
+    private fun gaussianSolvePair(
+        matrix: Array<DoubleArray>,
+        rhsX: DoubleArray,
+        rhsY: DoubleArray,
+    ): Pair<DoubleArray, DoubleArray> {
+        val n = rhsX.size
         val a = Array(n) { matrix[it].copyOf() }
-        val b = rhs.copyOf()
+        val bx = rhsX.copyOf()
+        val by = rhsY.copyOf()
+        var maxDiag = 1.0
+        for (i in 0 until n) {
+            val d = abs(a[i][i])
+            if (d.isFinite() && d > maxDiag) maxDiag = d
+        }
+        val pivotTolerance = max(1e-12, maxDiag * 1e-12)
         for (col in 0 until n) {
             var pivot = col
             for (row in col + 1 until n) if (abs(a[row][col]) > abs(a[pivot][col])) pivot = row
             val pivotAbs = abs(a[pivot][col])
-            if (!pivotAbs.isFinite() || pivotAbs < 1e-12) throw CalibrationFitException("singular or ill-conditioned ridge system")
-            if (pivot != col) { val row = a[pivot]; a[pivot] = a[col]; a[col] = row; val rhsValue = b[pivot]; b[pivot] = b[col]; b[col] = rhsValue }
+            if (!pivotAbs.isFinite() || pivotAbs < pivotTolerance) {
+                throw CalibrationFitException("singular or ill-conditioned ridge system")
+            }
+            if (pivot != col) {
+                val row = a[pivot]; a[pivot] = a[col]; a[col] = row
+                val tmpX = bx[pivot]; bx[pivot] = bx[col]; bx[col] = tmpX
+                val tmpY = by[pivot]; by[pivot] = by[col]; by[col] = tmpY
+            }
             for (row in col + 1 until n) {
                 val factor = a[row][col] / a[col][col]
                 if (!factor.isFinite()) throw CalibrationFitException("numerical failure during ridge solve")
                 a[row][col] = 0.0
                 for (j in col + 1 until n) a[row][j] -= factor * a[col][j]
-                b[row] -= factor * b[col]
+                bx[row] -= factor * bx[col]
+                by[row] -= factor * by[col]
             }
         }
-        val solution = DoubleArray(n)
+        val solX = DoubleArray(n)
+        val solY = DoubleArray(n)
         for (i in n - 1 downTo 0) {
-            var sum = b[i]
-            for (j in i + 1 until n) sum -= a[i][j] * solution[j]
-            solution[i] = sum / a[i][i]
-            if (!solution[i].isFinite()) throw CalibrationFitException("non-finite regression coefficient")
+            var sumX = bx[i]
+            var sumY = by[i]
+            for (j in i + 1 until n) {
+                sumX -= a[i][j] * solX[j]
+                sumY -= a[i][j] * solY[j]
+            }
+            solX[i] = sumX / a[i][i]
+            solY[i] = sumY / a[i][i]
+            if (!solX[i].isFinite() || !solY[i].isFinite()) {
+                throw CalibrationFitException("non-finite regression coefficient")
+            }
         }
-        return solution
+        return solX to solY
     }
 
     private fun metrics(
@@ -549,22 +592,14 @@ object PersonalizedGazeCalibrationFitter {
             MetricPoint(abs(dx), abs(dy), sqrt(dx * dx + dy * dy))
         }
         val scalarErrors = errors.map { it.distance }
-        fun quantile(q: Double): Double {
-            val sorted = scalarErrors.sorted()
-            val index = q * (sorted.size - 1)
-            val low = index.toInt()
-            val high = min(sorted.lastIndex, low + 1)
-            val weight = index - low
-            return sorted[low] * (1 - weight) + sorted[high] * weight
-        }
         val pixelErrors = if (screenWidthPx != null && screenHeightPx != null && screenWidthPx > 0 && screenHeightPx > 0) {
             val w = screenWidthPx.toDouble()
             val h = screenHeightPx.toDouble()
             errors.map { pt -> sqrt((pt.dx * w) * (pt.dx * w) + (pt.dy * h) * (pt.dy * h)) }
         } else null
         return CalibrationMetrics(
-            meanNormalizedError = scalarErrors.average(), medianNormalizedError = quantile(0.50),
-            p95NormalizedError = quantile(0.95), maxNormalizedError = scalarErrors.maxOrNull() ?: 0.0,
+            meanNormalizedError = scalarErrors.average(), medianNormalizedError = quantileFrom(scalarErrors, 0.50),
+            p95NormalizedError = quantileFrom(scalarErrors, 0.95), maxNormalizedError = scalarErrors.maxOrNull() ?: 0.0,
             horizontalMae = errors.map { it.dx }.average(), verticalMae = errors.map { it.dy }.average(),
             sampleCount = samples.size, validationSampleCount = if (validation) samples.size else 0,
             meanPixelError = pixelErrors?.average(), medianPixelError = pixelErrors?.let { quantileFrom(it, 0.50) },
@@ -576,12 +611,13 @@ object PersonalizedGazeCalibrationFitter {
     private fun dot(a: DoubleArray, b: DoubleArray): Double { if (a.size != b.size) throw CalibrationFitException("coefficient size mismatch"); var sum = 0.0; for (i in a.indices) sum += a[i] * b[i]; return sum }
     private fun quantileFrom(values: List<Double>, q: Double): Double { val sorted = values.sorted(); val index = q * (sorted.size - 1); val low = index.toInt(); val high = min(sorted.lastIndex, low + 1); val weight = index - low; return sorted[low] * (1 - weight) + sorted[high] * weight }
     private const val MIN_TOTAL_SAMPLES = 90
+    private const val MIN_FEATURE_STD = 1e-4
 
     // Fix (audit #1): the quadratic basis over 23 features has 300 coefficients;
     // require >1.3 training observations per parameter before using it.
     private const val QUADRATIC_MIN_TRAINING_SAMPLES = 400
 
-    // Fix (audit #10/#11): the worst single screen region (target) may not
-    // exceed this mean normalized error, no matter how good the average is.
+    // Fix (audit #10/#11): the worst single screen region (target) and overall validation p95
+    // may not exceed this normalized error, no matter how good the average is.
     private const val WORST_TARGET_MAX_NORMALIZED_ERROR = 0.10
 }

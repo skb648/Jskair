@@ -16,6 +16,10 @@ class FrameOwnership(
     private val onReleased: () -> Unit,
     private val onViolation: (String) -> Unit = {},
 ) {
+    init {
+        require(consumerCount > 0) { "consumerCount must be positive, got $consumerCount" }
+    }
+
     private val remaining = AtomicInteger(consumerCount)
     private val released = AtomicBoolean(false)
     private val handSubmitted = AtomicBoolean(false)

@@ -26,7 +26,7 @@ class GazeJumpPolicy(
     private var previousAcceptedY = Float.NaN
 
     val hasBaseline: Boolean get() = lastAcceptedX.isFinite() && lastAcceptedY.isFinite()
-    fun heldPredictionCount(): Int = heldCount.toInt()
+    fun heldPredictionCount(): Int = heldCount.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
 
     fun evaluate(
         predictedX: Float,
@@ -46,17 +46,35 @@ class GazeJumpPolicy(
             return Decision(JumpOutcome.HOLD, safeX, safeY, evidence = null, continued = false)
         }
 
-        if (!hasBaseline || !irisX.isFinite() || !irisY.isFinite()) {
+        if (!irisX.isFinite() || !irisY.isFinite()) {
+            if (!hasBaseline) {
+                heldCount++
+                return Decision(JumpOutcome.HOLD, predictedX, predictedY, evidence = null, continued = false)
+            }
+            heldFrames++
+            heldCount++
+            return Decision(JumpOutcome.HOLD, lastAcceptedX, lastAcceptedY, evidence = null, continued = false)
+        }
+
+        if (!hasBaseline) {
             accept(predictedX, predictedY, irisX, irisY, timestampMs)
             return Decision(JumpOutcome.ACCEPT, predictedX, predictedY, null)
         }
 
-        val jump = hypot(
-            (predictedX - lastAcceptedX).toDouble(),
-            (predictedY - lastAcceptedY).toDouble(),
-        ).toFloat()
-        val irisMotion = max(abs(irisX - lastIrisX), abs(irisY - lastIrisY))
-        val motionExplainsJump = irisMotion * SCREEN_TRAVEL_PER_IRIS_UNIT * JUMP_TOLERANCE >= jump
+        val jumpX = predictedX - lastAcceptedX
+        val jumpY = predictedY - lastAcceptedY
+        val jump = hypot(jumpX.toDouble(), jumpY.toDouble()).toFloat()
+        val irisDx = irisX - lastIrisX
+        val irisDy = irisY - lastIrisY
+        val irisMotion = max(abs(irisDx), abs(irisDy))
+        val irisMag = hypot(irisDx.toDouble(), irisDy.toDouble()).toFloat()
+        val directionalAligned = if (jump > 1e-4f && irisMag > 1e-4f) {
+            (jumpX * irisDx + jumpY * irisDy) / (jump * irisMag) > 0.0f
+        } else {
+            true
+        }
+        val motionExplainsJump = directionalAligned &&
+            irisMotion * SCREEN_TRAVEL_PER_IRIS_UNIT * JUMP_TOLERANCE >= jump
 
         if (jump <= jumpLimit || motionExplainsJump) {
             accept(predictedX, predictedY, irisX, irisY, timestampMs)
@@ -65,7 +83,7 @@ class GazeJumpPolicy(
 
         val holdAgeMs = if (lastAcceptedTs == NO_CLOCK || timestampMs == NO_CLOCK) -1L
         else (timestampMs - lastAcceptedTs).coerceAtLeast(0L)
-        if (holdAgeMs >= maxHoldMs || heldFrames >= maxHoldFrames) {
+        if ((holdAgeMs >= maxHoldMs && heldFrames >= 1) || heldFrames >= maxHoldFrames) {
             heldFrames = 0
             accept(predictedX, predictedY, irisX, irisY, timestampMs)
             return Decision(JumpOutcome.REPRIME, predictedX, predictedY, null)
@@ -99,8 +117,9 @@ class GazeJumpPolicy(
     private fun heldPosition(x: Float, y: Float, timestampMs: Long, disputedX: Float, disputedY: Float): Continuation {
         if (timestampMs == NO_CLOCK || lastAcceptedTs == NO_CLOCK || previousAcceptedTs == NO_CLOCK) return Continuation(x, y, false)
         if (!previousAcceptedX.isFinite() || !previousAcceptedY.isFinite()) return Continuation(x, y, false)
-        val dtMs = (timestampMs - lastAcceptedTs).coerceAtLeast(0L)
-        val intervalMs = (lastAcceptedTs - previousAcceptedTs).coerceAtLeast(1L)
+        val dtMs = timestampMs - lastAcceptedTs
+        val intervalMs = lastAcceptedTs - previousAcceptedTs
+        if (dtMs <= 0L || intervalMs <= 0L) return Continuation(x, y, false)
         val vx = (x - previousAcceptedX) / intervalMs
         val vy = (y - previousAcceptedY) / intervalMs
         if (hypot(vx.toDouble(), vy.toDouble()) * intervalMs < MIN_CONTINUATION_TRAVEL) return Continuation(x, y, false)

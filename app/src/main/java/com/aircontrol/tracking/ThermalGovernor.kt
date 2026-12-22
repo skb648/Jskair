@@ -32,15 +32,11 @@ class ThermalGovernor(
     private var pendingCount = 0
     private var lastWorsenAtMs = 0L
 
-    /** Current effective (debounced) status. */
+    @Synchronized
     fun current(): ThermalStatus = applied
 
-    /**
-     * Feeds one raw poll sample. Returns the new effective status when the
-     * debounced state transitioned, null otherwise (including "no change").
-     */
+    @Synchronized
     fun onSample(raw: ThermalStatus, nowMs: Long): ThermalStatus? {
-        // CRITICAL is a safety tier: never debounce it.
         if (raw == ThermalStatus.CRITICAL && applied != ThermalStatus.CRITICAL) {
             return apply(raw, worsening = true, nowMs = nowMs)
         }
@@ -49,21 +45,18 @@ class ThermalGovernor(
             pendingCount = 0
             return null
         }
-        // Count consecutive confirming samples for the candidate status.
-        if (pending != raw) {
+        val worsening = raw.ordinal > applied.ordinal
+        val pendingWorsening = pending?.let { it.ordinal > applied.ordinal } == true
+        if (pending == raw || (worsening && pendingWorsening)) {
+            pending = raw
+            pendingCount++
+        } else {
             pending = raw
             pendingCount = 1
-        } else {
-            pendingCount++
         }
-        val worsening = raw.ordinal > applied.ordinal
         val required = if (worsening) worsenConfirmSamples else relaxConfirmSamples
         if (pendingCount < required) return null
-        // Relax hysteresis: hold the throttled tier for at least the cooldown
-        // after the last worsening before allowing a drop. A run that was
-        // confirmed only *during* the cooldown does not carry over — the
-        // relaxed status must re-confirm afterwards.
-        if (!worsening && nowMs - lastWorsenAtMs < relaxCooldownMs) {
+        if (!worsening && (nowMs - lastWorsenAtMs) in 0L until relaxCooldownMs) {
             pending = null
             pendingCount = 0
             return null
@@ -71,7 +64,7 @@ class ThermalGovernor(
         return apply(raw, worsening, nowMs)
     }
 
-    /** Clears all state back to [ThermalStatus.NONE] (e.g. monitor stop). */
+    @Synchronized
     fun reset() {
         applied = ThermalStatus.NONE
         pending = null

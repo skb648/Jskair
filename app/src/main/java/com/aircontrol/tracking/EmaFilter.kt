@@ -13,8 +13,9 @@ import kotlin.math.pow
  * stateless-per-axis, ideal for the iris-landmark signal.
  */
 class EmaFilter(
-    private val alpha: Float = 0.2f,
+    alpha: Float = 0.2f,
 ) {
+    private val alpha: Float = if (alpha.isFinite()) alpha.coerceIn(MIN_ALPHA, 1f) else DEFAULT_ALPHA
     private var initialized = false
     private var valueX = 0f
     private var valueY = 0f
@@ -32,6 +33,9 @@ class EmaFilter(
      * callers that have no clock.
      */
     fun filter(x: Float, y: Float): Pair<Float, Float> {
+        if (!x.isFinite() || !y.isFinite()) {
+            return if (initialized) valueX to valueY else 0.5f to 0.5f
+        }
         if (!initialized) {
             valueX = x
             valueY = y
@@ -49,6 +53,9 @@ class EmaFilter(
      * `referenceFrameIntervalMs` is the interval the base [alpha] was tuned for.
      */
     fun filterWithTimestamp(x: Float, y: Float, timestampMs: Long): Pair<Float, Float> {
+        if (!x.isFinite() || !y.isFinite()) {
+            return if (initialized) valueX to valueY else 0.5f to 0.5f
+        }
         if (!initialized) {
             valueX = x
             valueY = y
@@ -58,11 +65,14 @@ class EmaFilter(
         }
         var effectiveAlpha = alpha
         if (lastTimestampMs != Long.MIN_VALUE) {
+            if (timestampMs <= lastTimestampMs) {
+                return valueX to valueY
+            }
             val dt = (timestampMs - lastTimestampMs).coerceIn(1L, 500L)
-            // alpha_dt = 1 - (1 - alpha)^(dt / reference), clamped to (0, 1].
-            val exponent = dt.toDouble() / REFERENCE_FRAME_INTERVAL_MS.toDouble()
-            effectiveAlpha = (1.0 - alpha.toDouble()).pow(exponent).toFloat()
-                .coerceIn(0.02f, 1f)
+            // alpha_dt = 1 - (1 - alpha)^(dt / reference), clamped to [MIN_ALPHA, 1].
+            val exponent = dt.toDouble() / REFERENCE_FRAME_INTERVAL_MS
+            effectiveAlpha = (1.0 - (1.0 - alpha.toDouble()).pow(exponent)).toFloat()
+                .coerceIn(MIN_ALPHA, 1f)
         }
         lastTimestampMs = timestampMs
         valueX = effectiveAlpha * x + (1f - effectiveAlpha) * valueX
@@ -77,7 +87,10 @@ class EmaFilter(
     }
 
     private companion object {
+        private const val DEFAULT_ALPHA = 0.2f
+        private const val MIN_ALPHA = 0.02f
+
         /** The 24 fps analysis default the base alpha was tuned against. */
-        private const val REFERENCE_FRAME_INTERVAL_MS = 1000L / 24L
+        private const val REFERENCE_FRAME_INTERVAL_MS = 1000.0 / 24.0
     }
 }

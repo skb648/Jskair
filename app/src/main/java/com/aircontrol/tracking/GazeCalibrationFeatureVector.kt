@@ -3,7 +3,7 @@ package com.aircontrol.tracking
 import kotlin.math.abs
 
 object GazeCalibrationFeatureSchema {
-    const val VERSION = 1
+    const val VERSION = 2
 
     /**
      * Fix A5: canonical signature of the feature pipeline that produced the
@@ -12,14 +12,14 @@ object GazeCalibrationFeatureSchema {
      * signature matches, so a code change to any stage invalidates stale
      * models instead of silently predicting garbage.
      */
-    const val TRANSFORM_SIGNATURE = "facelandmarker-478:eyefeatures-v1:headpose-v1:normalizer-v1:featvec-v1"
+    const val TRANSFORM_SIGNATURE = "facelandmarker-478:eyefeatures-v2:headpose-v2:normalizer-v1:featvec-v2"
 
     val NAMES: List<String> = listOf(
         "left_iris_along","left_iris_perpendicular","left_iris_diameter_over_eye_width",
         "left_eyelid_opening","left_ear","left_eye_center_from_face_x","left_eye_center_from_face_y",
         "right_iris_along","right_iris_perpendicular","right_iris_diameter_over_eye_width",
         "right_eyelid_opening","right_ear","right_eye_center_from_face_x","right_eye_center_from_face_y",
-        "binocular_iris_along_agreement","binocular_iris_perpendicular_agreement","binocular_quality_min",
+        "binocular_iris_viewer_x_disagreement","binocular_iris_viewer_y_disagreement","binocular_quality_min",
         "head_yaw_deg","head_pitch_deg","head_roll_deg","face_translation_x_norm",
         "face_translation_y_norm","face_scale_norm",
     )
@@ -51,7 +51,7 @@ object GazeCalibrationFeatureVectorBuilder {
             left.eyelidOpening, left.ear, left.eyeCenterFromFaceCenterX, left.eyeCenterFromFaceCenterY,
             right.irisAlongAxis, right.irisPerpendicular, right.irisDiameterOverEyeWidth,
             right.eyelidOpening, right.ear, right.eyeCenterFromFaceCenterX, right.eyeCenterFromFaceCenterY,
-            abs(left.irisAlongAxis - right.irisAlongAxis), abs(left.irisPerpendicular - right.irisPerpendicular),
+            abs(left.irisViewerX - right.irisViewerX), abs(left.irisViewerY - right.irisViewerY),
             minOf(left.quality, right.quality), pose.yawDeg, pose.pitchDeg, pose.rollDeg,
             pose.translationXPx / pose.frameWidthPx, pose.translationYPx / pose.frameHeightPx,
             pose.faceScalePx / minOf(pose.frameWidthPx, pose.frameHeightPx),

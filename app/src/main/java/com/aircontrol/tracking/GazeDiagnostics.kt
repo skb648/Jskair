@@ -106,9 +106,8 @@ class GazeDiagnostics(capacity: Int = DEFAULT_CAPACITY) {
     private var writeIndex = 0
     private var filled = 0
 
-    // Cumulative counters (one Int per reason — cheap, monotone, and enough to
-    // attribute a symptom to a stage).
-    private val counters = HashMap<RejectionReason, Int>(RejectionReason.entries.size)
+    // Cumulative counters (IntArray indexed by ordinal — zero boxing on hot path).
+    private val counters = IntArray(RejectionReason.entries.size)
     private var snapshotCount = 0
     private var lastSnapshotAtMs = Long.MIN_VALUE
 
@@ -127,7 +126,7 @@ class GazeDiagnostics(capacity: Int = DEFAULT_CAPACITY) {
             lastRecordedTimestampMs = sample.timestampMs
             writeIndex = (writeIndex + 1) % capacity
             if (filled < capacity) filled++
-            counters[sample.rejectionReason] = (counters[sample.rejectionReason] ?: 0) + 1
+            counters[sample.rejectionReason.ordinal]++
             lastReason = sample.rejectionReason
             val dx = sample.smoothingOutputX - sample.smoothingInputX
             val dy = sample.smoothingOutputY - sample.smoothingInputY
@@ -176,15 +175,24 @@ class GazeDiagnostics(capacity: Int = DEFAULT_CAPACITY) {
         )
         // Move the frame's attribution from the pipeline stage's verdict to the
         // final cursor verdict, so the two writers cannot double count a frame.
-        counters[existing.rejectionReason] = ((counters[existing.rejectionReason] ?: 0) - 1).coerceAtLeast(0)
-        counters[reason] = (counters[reason] ?: 0) + 1
+        val prevOrdinal = existing.rejectionReason.ordinal
+        if (counters[prevOrdinal] > 0) counters[prevOrdinal]--
+        counters[reason.ordinal]++
         lastReason = reason
+        if (reason.movedCursor || reason == RejectionReason.SMOOTHING_HELD) {
+            val d = hypot((smoothingOutputX - smoothingInputX).toDouble(), (smoothingOutputY - smoothingInputY).toDouble()).toFloat()
+            if (d.isFinite()) {
+                maxSmoothingDisplacement = max(maxSmoothingDisplacement, d)
+                sumSmoothingDisplacement += d
+                displacementSamples++
+            }
+        }
         true
     }
 
-    fun reasonCount(reason: RejectionReason): Int = synchronized(this) { counters[reason] ?: 0 }
+    fun reasonCount(reason: RejectionReason): Int = synchronized(this) { counters[reason.ordinal] }
 
-    val totalSamples: Int get() = synchronized(this) { counters.values.sum() }
+    val totalSamples: Int get() = synchronized(this) { counters.sum() }
 
     val lastRejectionReason: RejectionReason get() = lastReason
 
@@ -209,16 +217,23 @@ class GazeDiagnostics(capacity: Int = DEFAULT_CAPACITY) {
             if (lastSnapshotAtMs != Long.MIN_VALUE && nowMs - lastSnapshotAtMs < intervalMs) return null
             lastSnapshotAtMs = nowMs
             snapshotCount++
-            val accepted = reasonCount(RejectionReason.CURSOR_UPDATED)
-            val held = reasonCount(RejectionReason.SMOOTHING_HELD)
+            val accepted = counters[RejectionReason.CURSOR_UPDATED.ordinal]
+            val held = counters[RejectionReason.SMOOTHING_HELD.ordinal]
             val body = RejectionReason.entries
-                .filter { it != RejectionReason.CURSOR_UPDATED }
-                .map { "${it.name}=${reasonCount(it)}" }
-                .filter { !it.endsWith("=0") }
-                .joinToString(" ")
+                .filter { it != RejectionReason.CURSOR_UPDATED && counters[it.ordinal] > 0 }
+                .joinToString(" ") { "${it.name}=${counters[it.ordinal]}" }
             val avgDisp = if (displacementSamples > 0) sumSmoothingDisplacement / displacementSamples else 0.0
-            return "gaze[$snapshotCount] n=$totalSamples accepted=$accepted held=$held " +
-                "smoothAvg=%.4f smoothMax=%.4f %s".format(avgDisp, maxSmoothingDisplacement, body)
+            return String.format(
+                java.util.Locale.US,
+                "gaze[%d] n=%d accepted=%d held=%d smoothAvg=%.4f smoothMax=%.4f %s",
+                snapshotCount,
+                counters.sum(),
+                accepted,
+                held,
+                avgDisp,
+                maxSmoothingDisplacement,
+                body,
+            )
         }
     }
 
@@ -230,7 +245,10 @@ class GazeDiagnostics(capacity: Int = DEFAULT_CAPACITY) {
             lastRecordedIndex = -1
             lastRecordedTimestampMs = Long.MIN_VALUE
             filled = 0
-            counters.clear()
+            counters.fill(0)
+            snapshotCount = 0
+            lastSnapshotAtMs = Long.MIN_VALUE
+            lastReason = RejectionReason.CURSOR_UPDATED
             maxSmoothingDisplacement = 0f
             sumSmoothingDisplacement = 0.0
             displacementSamples = 0

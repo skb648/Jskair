@@ -26,7 +26,7 @@ data class TrackedHand(
     val confidence: Float,
     val timestampMs: Long,
     val frameAspectRatio: Float = 1f,
-    val landmarkQuality: Float = HandFrame.computeLandmarkQuality(landmarks),
+    val landmarkQuality: Float = HandFrame.computeLandmarkQuality(landmarks, frameAspectRatio),
     val isAmbiguous: Boolean = false,
 ) {
     /**
@@ -56,7 +56,7 @@ data class HandFrame(
     val timestampMs: Long,
     val confidence: Float,
     val frameAspectRatio: Float = 1f,
-    val landmarkQuality: Float = computeLandmarkQuality(landmarks),
+    val landmarkQuality: Float = computeLandmarkQuality(landmarks, frameAspectRatio),
     val hands: List<TrackedHand> = defaultHandsList(
         landmarks = landmarks,
         handedness = handedness,
@@ -75,7 +75,7 @@ data class HandFrame(
         get() = landmarks.size == LANDMARK_COUNT &&
             confidence.isFinite() && confidence >= MIN_CONFIDENCE &&
             landmarkQuality >= MIN_LANDMARK_QUALITY &&
-            (hands.isEmpty() || hands.firstOrNull { it.trackId == primaryTrackId }?.isAmbiguous != true)
+            (hands.isEmpty() || (primaryTrackId != null && hands.firstOrNull { it.trackId == primaryTrackId }?.isAmbiguous != true))
 
     /** All hands in this frame that pass geometric, confidence, and ambiguity checks. */
     val validHands: List<TrackedHand>
@@ -139,13 +139,6 @@ data class HandFrame(
             )
         }
 
-        /**
-         * Builds a [HandFrame] from up to two simultaneously tracked hands.
-         *
-         * All detected hands are preserved in [hands] (for HUD rendering and multi-hand
-         * gesture processing), while the top-level primary fields reflect [primaryHand]
-         * (or empty if no hand satisfies the active hand preference / ambiguity gate).
-         */
         fun fromTrackedHands(
             hands: List<TrackedHand>,
             primaryHand: TrackedHand?,
@@ -182,20 +175,19 @@ data class HandFrame(
             }
         }
 
-        /**
-         * Lightweight geometric quality score, independent from MediaPipe
-         * handedness. It rejects non-finite/out-of-range landmarks and collapsed
-         * hand geometry while allowing normal near-edge poses.
-         */
-        fun computeLandmarkQuality(landmarks: List<Landmark3D>): Float {
+        fun computeLandmarkQuality(
+            landmarks: List<Landmark3D>,
+            frameAspectRatio: Float = 1f,
+        ): Float {
             if (landmarks.size != LANDMARK_COUNT) return 0f
-            var minX = 1f
-            var maxX = 0f
-            var minY = 1f
-            var maxY = 0f
+            val aspect = frameAspectRatio.takeIf { it.isFinite() && it in 0.4f..2.5f } ?: 1f
+            var minX = Float.POSITIVE_INFINITY
+            var maxX = Float.NEGATIVE_INFINITY
+            var minY = Float.POSITIVE_INFINITY
+            var maxY = Float.NEGATIVE_INFINITY
             for (lm in landmarks) {
                 if (!lm.x.isFinite() || !lm.y.isFinite() || !lm.z.isFinite()) return 0f
-                if (lm.x !in 0f..1f || lm.y !in 0f..1f) return 0f
+                if (lm.x !in -0.1f..1.1f || lm.y !in -0.1f..1.1f) return 0f
                 minX = minOf(minX, lm.x)
                 maxX = maxOf(maxX, lm.x)
                 minY = minOf(minY, lm.y)
@@ -205,16 +197,14 @@ data class HandFrame(
             val wrist = landmarks[0]
             val middleMcp = landmarks[9]
             val palmScale = hypot(
-                (middleMcp.x - wrist.x) * 1f,
+                (middleMcp.x - wrist.x) * aspect,
                 middleMcp.y - wrist.y,
             )
             if (!palmScale.isFinite() || palmScale < MIN_PALM_SCALE) return 0f
 
-            val span = maxOf(maxX - minX, maxY - minY)
+            val span = maxOf((maxX - minX) * aspect, maxY - minY)
             if (!span.isFinite() || span < MIN_VISIBLE_SPAN) return 0f
 
-            // Quality remains close to 1 for ordinary geometry; it falls smoothly
-            // toward zero only as the hand becomes implausibly tiny at the detector.
             val scaleQuality = ((palmScale - MIN_PALM_SCALE) / 0.12f).coerceIn(0f, 1f)
             val spanQuality = ((span - MIN_VISIBLE_SPAN) / 0.20f).coerceIn(0f, 1f)
             return minOf(1f, 0.5f + 0.5f * minOf(scaleQuality, spanQuality))

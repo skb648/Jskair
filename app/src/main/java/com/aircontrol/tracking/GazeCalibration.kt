@@ -19,18 +19,16 @@ package com.aircontrol.tracking
 class GazeCalibration(
     private val coeffs: FloatArray,
 ) {
-    val isCalibrated: Boolean get() = coeffs.size == 6 && coeffs.all { it.isFinite() }
+    val isCalibrated: Boolean
+        get() = coeffs.size == 6 && coeffs.all { it.isFinite() && kotlin.math.abs(it) <= MAX_COEFF_MAGNITUDE }
 
     fun map(gx: Float, gy: Float): Pair<Float, Float> {
-        if (!isCalibrated) return gx.coerceIn(0f, 1f) to gy.coerceIn(0f, 1f)
-        var sx = coeffs[0] * gx + coeffs[1] * gy + coeffs[2]
-        var sy = coeffs[3] * gx + coeffs[4] * gy + coeffs[5]
-        val cx = sx - 0.5f
-        val cy = sy - 0.5f
-        val r2 = cx * cx + cy * cy
-        val boost = 1.0f + 0.22f * r2
-        sx = 0.5f + cx * boost
-        sy = 0.5f + cy * boost
+        val safeGx = if (gx.isFinite()) gx.coerceIn(0f, 1f) else 0.5f
+        val safeGy = if (gy.isFinite()) gy.coerceIn(0f, 1f) else 0.5f
+        if (!isCalibrated) return safeGx to safeGy
+        val sx = coeffs[0] * safeGx + coeffs[1] * safeGy + coeffs[2]
+        val sy = coeffs[3] * safeGx + coeffs[4] * safeGy + coeffs[5]
+        if (!sx.isFinite() || !sy.isFinite()) return safeGx to safeGy
         return sx.coerceIn(0f, 1f) to sy.coerceIn(0f, 1f)
     }
 
@@ -57,9 +55,11 @@ class GazeCalibration(
 
     companion object {
         val UNAVAILABLE = GazeCalibration(FloatArray(0))
+        private const val MAX_COEFF_MAGNITUDE = 1e4f
+        private const val V2_PREFIX = "v2:"
 
         fun fromFloatArray(coeffs: FloatArray?): GazeCalibration =
-            if (coeffs != null && coeffs.size == 6 && coeffs.all { it.isFinite() }) {
+            if (coeffs != null && coeffs.size == 6 && coeffs.all { it.isFinite() && kotlin.math.abs(it) <= MAX_COEFF_MAGNITUDE }) {
                 GazeCalibration(coeffs.copyOf())
             } else {
                 UNAVAILABLE
@@ -72,25 +72,22 @@ class GazeCalibration(
         const val RAW_SCHEMA_V2 = 2
 
         /** Serializes in the versioned form [fromString] expects. */
-        fun toStringV2(coeffs: FloatArray): String =
-            "v$RAW_SCHEMA_V2:" + coeffs.joinToString(",")
+        fun toStringV2(coeffs: FloatArray): String {
+            require(coeffs.size == 6 && coeffs.all { it.isFinite() && kotlin.math.abs(it) <= MAX_COEFF_MAGNITUDE }) {
+                "affine calibration requires 6 finite bounded coefficients"
+            }
+            return V2_PREFIX + coeffs.joinToString(",")
+        }
 
         fun fromString(raw: String?): GazeCalibration {
             if (raw.isNullOrBlank()) return UNAVAILABLE
-            val versioned = raw.startsWith("v")
-            val separator = raw.indexOf(':')
-            if (versioned) {
-                if (separator < 0) return UNAVAILABLE
-                val version = raw.substring(1, separator).toIntOrNull() ?: return UNAVAILABLE
-                if (version != RAW_SCHEMA_V2) return UNAVAILABLE
-            }
-            val payload = if (versioned) raw.substring(separator + 1) else raw
+            val trimmed = raw.trim()
+            if (!trimmed.startsWith(V2_PREFIX)) return UNAVAILABLE
+            val payload = trimmed.removePrefix(V2_PREFIX)
             val parts = payload.split(",").map { it.trim() }
             if (parts.size != 6) return UNAVAILABLE
             val coeffs = parts.map { it.toFloatOrNull() ?: return UNAVAILABLE }.toFloatArray()
-            // An un-prefixed string is a pre-v2 fit: same shape, wrong input
-            // signal. Rejected rather than trusted.
-            return if (versioned) fromFloatArray(coeffs) else UNAVAILABLE
+            return fromFloatArray(coeffs)
         }
 
         fun fit(
@@ -114,67 +111,42 @@ class GazeCalibration(
                 xRow[0], xRow[1], xRow[2],
                 yRow[0], yRow[1], yRow[2],
             )
-            require(fitted.all { it.isFinite() }) { "gaze calibration produced invalid coefficients" }
+            require(fitted.all { it.isFinite() && kotlin.math.abs(it) <= MAX_COEFF_MAGNITUDE }) {
+                "gaze calibration produced invalid coefficients"
+            }
             return GazeCalibration(fitted)
         }
 
         private fun solveAxis(src: List<FloatArray>, dst: List<Float>): FloatArray {
-            var sxx = 0.0; var sxy = 0.0; var sx = 0.0
-            var syy = 0.0; var sy = 0.0
-            var sxd = 0.0; var syd = 0.0; var sd = 0.0
             val n = src.size.toDouble()
-
+            var meanX = 0.0; var meanY = 0.0; var meanD = 0.0
             for (i in src.indices) {
-                val x = src[i][0].toDouble()
-                val y = src[i][1].toDouble()
-                val d = dst[i].toDouble()
-                sxx += x * x; sxy += x * y; sx += x
-                syy += y * y; sy += y
-                sxd += x * d; syd += y * d; sd += d
+                meanX += src[i][0].toDouble()
+                meanY += src[i][1].toDouble()
+                meanD += dst[i].toDouble()
+            }
+            meanX /= n; meanY /= n; meanD /= n
+
+            // Center inputs before forming the normal equations to avoid catastrophic cancellation.
+            var sxx = 0.0; var sxy = 0.0; var syy = 0.0
+            var sxd = 0.0; var syd = 0.0
+            for (i in src.indices) {
+                val x = src[i][0].toDouble() - meanX
+                val y = src[i][1].toDouble() - meanY
+                val d = dst[i].toDouble() - meanD
+                sxx += x * x; sxy += x * y; syy += y * y
+                sxd += x * d; syd += y * d
             }
 
-            val m = arrayOf(
-                doubleArrayOf(sxx, sxy, sx),
-                doubleArrayOf(sxy, syy, sy),
-                doubleArrayOf(sx, sy, n),
-            )
-            val rhs = doubleArrayOf(sxd, syd, sd)
-            val solution = solve3x3(m, rhs)
-            return floatArrayOf(solution[0].toFloat(), solution[1].toFloat(), solution[2].toFloat())
-        }
-
-        private fun solve3x3(m: Array<DoubleArray>, rhs: DoubleArray): DoubleArray {
-            val a = m.map { it.copyOf() }.toTypedArray()
-            val b = rhs.copyOf()
-
-            for (col in 0 until 3) {
-                var pivot = col
-                for (row in col + 1 until 3) {
-                    if (kotlin.math.abs(a[row][col]) > kotlin.math.abs(a[pivot][col])) pivot = row
-                }
-                require(kotlin.math.abs(a[pivot][col]) >= 1e-12) {
-                    "Gaze calibration samples are singular or ill-conditioned"
-                }
-
-                val tmpA = a[col]; a[col] = a[pivot]; a[pivot] = tmpA
-                val tmpB = b[col]; b[col] = b[pivot]; b[pivot] = tmpB
-
-                for (row in 0 until 3) {
-                    if (row == col) continue
-                    val factor = a[row][col] / a[col][col]
-                    for (k in col until 3) a[row][k] -= factor * a[col][k]
-                    b[row] -= factor * b[col]
-                }
+            val det = sxx * syy - sxy * sxy
+            val scale = kotlin.math.max(1.0, kotlin.math.max(sxx, syy) * kotlin.math.max(sxx, syy))
+            require(det.isFinite() && kotlin.math.abs(det) >= scale * 1e-12) {
+                "Gaze calibration samples are singular or ill-conditioned"
             }
-
-            val x = DoubleArray(3)
-            for (i in 0 until 3) {
-                require(kotlin.math.abs(a[i][i]) >= 1e-12) {
-                    "Gaze calibration solution is singular"
-                }
-                x[i] = b[i] / a[i][i]
-            }
-            return x
+            val a = (syy * sxd - sxy * syd) / det
+            val b = (sxx * syd - sxy * sxd) / det
+            val c = meanD - a * meanX - b * meanY
+            return floatArrayOf(a.toFloat(), b.toFloat(), c.toFloat())
         }
     }
 }

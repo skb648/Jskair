@@ -2,13 +2,15 @@ package com.aircontrol.tracking
 
 /** Blink detection via the Eye Aspect Ratio (EAR). */
 class BlinkDetector(
-    private val earThreshold: Float = 0.170f,
+    earThreshold: Float = 0.170f,
     minBlinkMs: Long = 180L,
     maxBlinkMs: Long = 650L,
 ) {
-    private var minBlinkMs: Long = minBlinkMs
-    private var maxBlinkMs: Long = maxBlinkMs
+    private val earThreshold: Float = if (earThreshold.isFinite() && earThreshold > 0f) earThreshold else 0.170f
+    private var minBlinkMs: Long = minBlinkMs.coerceIn(100L, 1_500L)
+    private var maxBlinkMs: Long = maxBlinkMs.coerceIn(this.minBlinkMs + 50L, 3_000L)
     private var baselineOpenEar: Float = Float.NaN
+    private var lastTimestampMs: Long = Long.MIN_VALUE
 
     private fun closureThreshold(): Float {
         if (baselineOpenEar.isNaN()) return earThreshold
@@ -35,15 +37,25 @@ class BlinkDetector(
             abortInProgressBlink()
             return BlinkResult.NONE
         }
+        if (lastTimestampMs != Long.MIN_VALUE) {
+            val deltaMs = timestampMs - lastTimestampMs
+            if (deltaMs < 0L || deltaMs > MAX_FRAME_GAP_MS) {
+                abortInProgressBlink()
+                lastTimestampMs = timestampMs
+                return BlinkResult.NONE
+            }
+        }
+        lastTimestampMs = timestampMs
 
         val closeAt = closureThreshold()
         val openAt = openThreshold()
         val closed = if (wasClosed) ear < openAt else ear < closeAt
 
-        // Adapt only from confidently open eyes; never learn from a closure.
-        if (!closed && ear > earThreshold * 1.25f) {
-            baselineOpenEar = if (baselineOpenEar.isNaN()) ear
-            else baselineOpenEar + (ear - baselineOpenEar) * 0.01f
+        // Adapt only from plausible, confidently open eyes so spikes or closures never poison baseline.
+        if (!closed && ear in MIN_BASELINE_EAR..MAX_BASELINE_EAR && ear >= closeAt * 1.15f) {
+            val clampedEar = ear.coerceIn(MIN_BASELINE_EAR, MAX_BASELINE_EAR)
+            baselineOpenEar = if (baselineOpenEar.isNaN()) clampedEar
+            else baselineOpenEar + (clampedEar - baselineOpenEar) * 0.01f
         }
 
         if (closed && !wasClosed) {
@@ -62,7 +74,7 @@ class BlinkDetector(
             wasClosed = false
             if (start >= 0L) {
                 val duration = timestampMs - start
-                if (minEar > closeAt) return BlinkResult.NONE
+                if (duration < 0L || minEar > closeAt) return BlinkResult.NONE
                 return when {
                     duration < minBlinkMs -> BlinkResult.TOO_SHORT
                     duration > maxBlinkMs -> BlinkResult.TOO_LONG
@@ -80,7 +92,9 @@ class BlinkDetector(
         wasClosed = false
         minEarDuringClosure = 1.0f
         lastBlinkClosureStartMs = -1L
+        lastTimestampMs = Long.MIN_VALUE
         baselineOpenEar = Float.NaN
+        abortedBlinkCount = 0
     }
 
     val hasInProgressBlink: Boolean
@@ -100,6 +114,12 @@ class BlinkDetector(
     }
 
     fun isClosed(): Boolean = wasClosed
+
+    companion object {
+        private const val MIN_BASELINE_EAR = 0.12f
+        private const val MAX_BASELINE_EAR = 0.55f
+        private const val MAX_FRAME_GAP_MS = 1_000L
+    }
 }
 
 enum class BlinkResult { NONE, CLICK, TOO_SHORT, TOO_LONG }
