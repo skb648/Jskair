@@ -217,7 +217,7 @@
     <string name="notification_text_waiting">कैमरे की प्रतीक्षा में</string>
     <string name="notification_text_paused">हैंड ट्रैकिंग रुकी हुई है</string>
     <string name="notification_action_pause">रोकें</string>
-    <string name="notification_action_resume">फिर से शुरू करें</string>
+    <string name="notification_action_resume">चालू करें</string>
     <string name="notification_action_stop">बंद करें</string>
     <string name="notification_text_thermal">गर्मी के कारण प्रदर्शन कम किया गया</string>
     <string name="notification_text_thermal_critical">रुका हुआ — डिवाइस ज़्यादा गरम है</string>
@@ -251,7 +251,7 @@
 
     <!-- Accessibility Service -->
     <string name="accessibility_service_name">AirControl</string>
-    <string name="accessibility_service_description">AirControl हैंड ट्रैकिंग के आधार पर आपकी ओर से जेस्चर करता है। इससे स्क्रीन छुए बिना स्क्रॉल, नेविगेशन और कर्सर नियंत्रण संभव होता है। कोई विंडो सामग्री नहीं पढ़ी जाती।</string>
+    <string name="accessibility_service_description">AirControl हैंड ट्रैकिंग के आधार पर आपकी ओर से जेस्चर करता है। सामान्य पॉइंटर जैसा अनुभव देने के लिए यह कर्सर के नीचे सीमित UI मेटाडेटा (विंडो की सीमाएँ, पैकेज नाम, चाइल्ड काउंट, क्लिक/संपादन योग्य स्थिति और समर्थित क्लिक क्रियाएँ) तथा सॉफ्ट कीबोर्ड की सीमाएँ डिवाइस पर ही पढ़ सकता है। कुछ भी रिकॉर्ड या प्रसारित नहीं होता।</string>
 
     <!-- Error toasts -->
     <string name="injection_failed_toast">AirControl जेस्चर ट्रैकिंग शुरू करने में विफल। कृपया एक्सेसिबिलिटी सेवा अक्षम करके दोबारा सक्षम करें।</string>
@@ -264,7 +264,7 @@
     <string name="settings_status_pill_subtitle">आर्म्ड/डिसआर्म्ड संकेतक दिखाएँ</string>
     <string name="settings_battery_saver_subtitle">बैटरी बचाने हेतु निष्क्रिय होने पर FPS घटाएँ</string>
     <string name="settings_start_on_boot_subtitle">रीबूट के बाद Android को आपके टैप की आवश्यकता होती है: AirControl कैमरा अपने आप शुरू करने के बजाय फिर से शुरू करने की सूचना दिखाता है</string>
-    <string name="settings_analysis_fps_eye_cap_note">आई ट्रैकिंग मोड विश्लेषण को 20 FPS पर सीमित करता है (बैटरी और गर्मी), भले ही ज़्यादा मान चुना हो</string>
+    <string name="settings_analysis_fps_eye_cap_note">आई ट्रैकिंग मोड विश्लेषण को 30 FPS पर सीमित करता है (बैटरी और गर्मी), भले ही ज़्यादा मान चुना हो</string>
     <string name="home_warning_notifications_title_v2">सूचनाएँ (वैकल्पिक)</string>
     <string name="home_accessibility_connecting_title">एक्सेसिबिलिटी सेवा कनेक्ट हो रही है…</string>
     <string name="home_accessibility_connecting_message">AirControl Android सेटिंग्स में सक्षम है और उसकी सेवा कनेक्ट हो रही है — इसमें आमतौर पर कुछ सेकंड लगते हैं। कोई कार्रवाई आवश्यक नहीं।</string>
@@ -460,4 +460,33 @@
     <string name="home_diagnostics_subtitle">लाइव FPS टेलीमेट्री, रिस्पॉन्स प्रोफ़ाइल और टैप एरीना</string>
     <string name="settings_advanced_toggle">एडवांस सेटिंग्स</string>
     <string name="settings_advanced_subtitle">GPU एक्सेलेरेशन, पाम-टू-होम, स्क्रॉल नियम और पावर विकल्प</string>
+
+    <!-- Startup error screen -->
+    <string name="error_loading_settings">सहेजी गई सेटिंग्स लोड नहीं हो सकीं। आप दोबारा प्रयास कर सकते हैं या डिफ़ॉल्ट के साथ जारी रख सकते हैं।</string>
+    <string name="action_retry">दोबारा प्रयास करें</string>
+    <string name="action_continue">जारी रखें</string>
+
+    <!-- Animated power button & HUD -->
+    <string name="power_toggle_default_cd">पावर टॉगल</string>
+    <string name="power_state_active">चालू</string>
+    <string name="power_state_paused">रुका हुआ</string>
+    <string name="power_state_off">बंद</string>
+    <string name="hud_dual_hand_lock">डुअल-हैंड लॉक // 2×21-PT</string>
+    <string name="hud_biometric_lock">बायोमेट्रिक लॉक // 21-PT</string>
+    <string name="hud_scanning_field">ऑप्टिकल फ़ील्ड स्कैन हो रहा है</string>
+    <string name="hud_no_target">कोई लक्ष्य नहीं</string>
+    <string name="hud_raise_hands_hint">कैमरे के सामने एक या दोनों हाथ उठाएँ</string>
+    <string name="hud_pinch_hands_footer">पिंच तनाव: %1$d%%  •  हाथ: %2$d/2</string>
+    <string name="hud_last_action">पिछला: %1$s</string>
+    <string name="hud_state_label">स्थिति: %1$s</string>
+
+    <!-- Native HID Mouse state labels -->
+    <string name="hid_state_off">बंद</string>
+    <string name="hid_state_unsupported">असमर्थित</string>
+    <string name="hid_state_available">ब्लूटूथ बंद</string>
+    <string name="hid_state_registering">पंजीकरण हो रहा है…</string>
+    <string name="hid_state_registered">कनेक्ट के लिए तैयार</string>
+    <string name="hid_state_connecting">कनेक्ट हो रहा है…</string>
+    <string name="hid_state_connected">कनेक्टेड</string>
+    <string name="hid_state_error">त्रुटि</string>
 </resources>

@@ -32,7 +32,6 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,7 +45,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -55,6 +53,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.camera.view.PreviewView
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aircontrol.R
 import com.aircontrol.gesture.model.GestureEngineState
 import com.aircontrol.gesture.model.Pose
@@ -66,6 +66,7 @@ import com.aircontrol.ui.theme.ElectricBlue
 import com.aircontrol.ui.theme.ErrorRed
 import com.aircontrol.ui.theme.SuccessGreen
 import com.aircontrol.ui.theme.WarningOrange
+import java.util.Locale
 
 /**
  * Debug screen for development: live camera preview with landmark skeleton overlay,
@@ -78,23 +79,22 @@ fun DebugScreen(
     onNavigateBack: () -> Unit,
     viewModel: DebugViewModel = hiltViewModel(),
 ) {
-    val handFrame by viewModel.handFrame.collectAsState()
-    val isServiceRunning by viewModel.isServiceRunning.collectAsState()
-    val currentFps by viewModel.currentFps.collectAsState()
-    val isHandDetected by viewModel.isHandDetected.collectAsState()
-    val measuredFps by viewModel.measuredFps.collectAsState()
-    val gestureLabel by viewModel.gestureLabel.collectAsState()
-    val engineState by viewModel.engineState.collectAsState()
-    val currentPose by viewModel.currentPose.collectAsState()
-    val armingProgress by viewModel.armingProgress.collectAsState()
-    val guardFailures by viewModel.guardFailures.collectAsState()
-    val guardLog by viewModel.guardLog.collectAsState()
-    val swipeDebug by viewModel.swipeDebug.collectAsState()
-    val swipeRejections by viewModel.swipeRejections.collectAsState()
-    val swipeLog by viewModel.swipeLog.collectAsState()
+    val handFrame by viewModel.handFrame.collectAsStateWithLifecycle()
+    val isServiceRunning by viewModel.isServiceRunning.collectAsStateWithLifecycle()
+    val currentFps by viewModel.currentFps.collectAsStateWithLifecycle()
+    val isHandDetected by viewModel.isHandDetected.collectAsStateWithLifecycle()
+    val measuredFps by viewModel.measuredFps.collectAsStateWithLifecycle()
+    val gestureLabel by viewModel.gestureLabel.collectAsStateWithLifecycle()
+    val engineState by viewModel.engineState.collectAsStateWithLifecycle()
+    val currentPose by viewModel.currentPose.collectAsStateWithLifecycle()
+    val armingProgress by viewModel.armingProgress.collectAsStateWithLifecycle()
+    val guardFailures by viewModel.guardFailures.collectAsStateWithLifecycle()
+    val guardLog by viewModel.guardLog.collectAsStateWithLifecycle()
+    val swipeDebug by viewModel.swipeDebug.collectAsStateWithLifecycle()
+    val swipeRejections by viewModel.swipeRejections.collectAsStateWithLifecycle()
+    val swipeLog by viewModel.swipeLog.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
-    @Suppress("DEPRECATION")
     val lifecycleOwner = LocalLifecycleOwner.current
 
     LaunchedEffect(Unit) {
@@ -389,8 +389,11 @@ private fun StatsBar(
                     perfSummary = if (s.framesProcessed == 0L) {
                         "perf: waiting for frames"
                     } else {
-                        "perf: actual %dfps (cfg %d) · p50 %dms p95 %dms · drop T%d/N%d · " +
-                            "anlz %dms · hand %dms face %dms".format(
+                        (
+                            "perf: actual %dfps (cfg %d) · p50 %dms p95 %dms · drop T%d/N%d · " +
+                                "anlz %dms · hand %dms face %dms"
+                            ).format(
+                            Locale.US,
                             s.actualFps.toInt(), s.configuredFps,
                             s.intervalP50Ms, s.intervalP95Ms,
                             s.framesDroppedThrottle, s.framesDroppedNoTracker,
@@ -492,7 +495,7 @@ private fun GestureLabelOverlay(
                 GestureEngineState.ARMED -> SuccessGreen
                 GestureEngineState.EXECUTING -> ElectricBlue
                 GestureEngineState.ARMING -> WarningOrange
-                else -> MaterialTheme.colorScheme.onSurface // was Color.White
+                else -> Color.White // High contrast on dark scrim in both themes
             }
             Box(
                 modifier = Modifier

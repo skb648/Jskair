@@ -37,6 +37,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -55,8 +56,6 @@ import com.aircontrol.ui.Dimens
 import com.aircontrol.ui.components.SegmentedButtonGroup
 import com.aircontrol.ui.components.SettingSliderCard
 import com.aircontrol.ui.components.SettingSwitchRow
-import com.aircontrol.ui.theme.ElectricBlue
-import com.aircontrol.ui.theme.TextSecondary
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -202,7 +201,7 @@ fun SettingsScreen(
                     Text(
                         text = stringResource(R.string.settings_cursor_response_profile_subtitle),
                         style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(modifier = Modifier.height(Dimens.spacing8))
                     SegmentedButtonGroup(
@@ -215,7 +214,7 @@ fun SettingsScreen(
                     Text(
                         text = preferences.cursorResponseProfile.descriptionText(),
                         style = MaterialTheme.typography.bodySmall,
-                        color = ElectricBlue,
+                        color = MaterialTheme.colorScheme.primary,
                     )
                 }
             }
@@ -339,7 +338,7 @@ fun SettingsScreen(
 
             Spacer(modifier = Modifier.height(Dimens.spacing12))
 
-            var showAdvanced by remember { mutableStateOf(false) }
+            var showAdvanced by rememberSaveable { mutableStateOf(false) }
             Card(
                 onClick = { showAdvanced = !showAdvanced },
                 modifier = Modifier.fillMaxWidth(),
@@ -363,13 +362,13 @@ fun SettingsScreen(
                         Text(
                             text = stringResource(R.string.settings_advanced_subtitle),
                             style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowForward,
                         contentDescription = null,
-                        tint = ElectricBlue,
+                        tint = MaterialTheme.colorScheme.primary,
                     )
                 }
             }
@@ -572,7 +571,7 @@ fun SettingsScreen(
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowForward,
                         contentDescription = null,
-                        tint = ElectricBlue,
+                        tint = MaterialTheme.colorScheme.primary,
                     )
                 }
             }
@@ -606,7 +605,7 @@ fun SettingsScreen(
                         Text(
                             text = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
                             style = MaterialTheme.typography.bodyLarge,
-                            color = TextSecondary,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
 
@@ -619,14 +618,14 @@ fun SettingsScreen(
                         Icon(
                             imageVector = Icons.Default.Info,
                             contentDescription = null,
-                            tint = ElectricBlue,
+                            tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(Dimens.iconMedium),
                         )
                         Spacer(modifier = Modifier.padding(Dimens.spacing8))
                         Text(
                             text = stringResource(R.string.settings_privacy_note),
                             style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
 
@@ -653,7 +652,7 @@ fun SettingsScreen(
                             Text(
                                 text = stringResource(R.string.settings_licenses_detail),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = TextSecondary,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }
@@ -670,7 +669,7 @@ private fun SectionHeader(title: String) {
     Text(
         text = title,
         style = MaterialTheme.typography.labelLarge,
-        color = ElectricBlue,
+        color = MaterialTheme.colorScheme.primary,
         fontWeight = FontWeight.SemiBold,
         modifier = Modifier.padding(bottom = Dimens.spacing8),
     )

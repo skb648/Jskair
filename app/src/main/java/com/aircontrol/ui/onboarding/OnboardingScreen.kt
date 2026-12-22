@@ -43,10 +43,12 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -64,7 +66,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -72,10 +73,10 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aircontrol.R
 import com.aircontrol.ui.Dimens
-import com.aircontrol.ui.theme.ElectricBlue
-import com.aircontrol.ui.theme.SuccessGreen
 import kotlinx.coroutines.launch
 
 @Composable
@@ -84,17 +85,19 @@ fun OnboardingScreen(
     onBack: () -> Unit = {},
     viewModel: OnboardingViewModel = hiltViewModel(),
 ) {
-    val permissionStates by viewModel.permissionStates.collectAsState()
-    val currentStep by viewModel.currentStep.collectAsState()
+    val permissionStates by viewModel.permissionStates.collectAsStateWithLifecycle()
+    val currentStep by viewModel.currentStep.collectAsStateWithLifecycle()
+    val reducedMotion by viewModel.reducedMotion.collectAsStateWithLifecycle()
     val pagerState = rememberPagerState(initialPage = currentStep.coerceIn(0, 3), pageCount = { 4 })
     // Sync pager if ViewModel externally changes step (deep-link)
-    androidx.compose.runtime.LaunchedEffect(currentStep) {
+    LaunchedEffect(currentStep) {
         if (pagerState.currentPage != currentStep) pagerState.animateScrollToPage(currentStep)
     }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val haptics = LocalHapticFeedback.current
+    var hasRequestedNotifications by rememberSaveable { mutableStateOf(false) }
 
     // Refresh every time the app returns from Android Settings. LaunchedEffect(Unit)
     // alone does not rerun because the onboarding composable stays alive while the
@@ -116,11 +119,16 @@ fun OnboardingScreen(
     // Android 13+ POST_NOTIFICATIONS for boot resume notification
     val notificationLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
-    ) { _ -> /* no-op, PermissionsManager will refresh */ }
+    ) { _ -> viewModel.refreshPermissions() }
 
-    // Request POST_NOTIFICATIONS on Android 13+ after camera permission (boot resume needs it)
-    androidx.compose.runtime.LaunchedEffect(permissionStates.cameraGranted) {
-        if (permissionStates.cameraGranted && !permissionStates.notificationsGranted && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+    // Request POST_NOTIFICATIONS at most once on Android 13+ after camera permission
+    LaunchedEffect(permissionStates.cameraGranted, hasRequestedNotifications) {
+        if (permissionStates.cameraGranted &&
+            !permissionStates.notificationsGranted &&
+            !hasRequestedNotifications &&
+            android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU
+        ) {
+            hasRequestedNotifications = true
             notificationLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         }
     }
@@ -166,7 +174,7 @@ fun OnboardingScreen(
                 modifier = Modifier.fillMaxSize(),
             ) { page ->
                 when (page) {
-                    0 -> WelcomeStep()
+                    0 -> WelcomeStep(reducedMotion = reducedMotion)
                     1 -> CameraPermissionStep(
                         isGranted = permissionStates.cameraGranted,
                         onRequestPermission = {
@@ -190,6 +198,7 @@ fun OnboardingScreen(
                     )
                     3 -> GestureTutorialStep(
                         allPermissionsGranted = permissionStates.allGranted,
+                        reducedMotion = reducedMotion,
                     )
                 }
             }
@@ -237,25 +246,32 @@ fun OnboardingScreen(
 }
 
 @Composable
-private fun WelcomeStep() {
-    val scale = remember { Animatable(0f) }
-    val alpha = remember { Animatable(0f) }
+private fun WelcomeStep(reducedMotion: Boolean = false) {
+    val scale = remember { Animatable(if (reducedMotion) 1f else 0f) }
+    val alpha = remember { Animatable(if (reducedMotion) 1f else 0f) }
 
-    LaunchedEffect(Unit) {
-        scale.animateTo(
-            targetValue = 1f,
-            animationSpec = spring(
-                dampingRatio = Spring.DampingRatioLowBouncy,
-                stiffness = Spring.StiffnessLow,
-            ),
-        )
+    LaunchedEffect(reducedMotion) {
+        if (reducedMotion) {
+            scale.snapTo(1f)
+            alpha.snapTo(1f)
+        } else {
+            scale.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioLowBouncy,
+                    stiffness = Spring.StiffnessLow,
+                ),
+            )
+        }
     }
 
-    LaunchedEffect(Unit) {
-        alpha.animateTo(
-            targetValue = 1f,
-            animationSpec = tween(durationMillis = 600),
-        )
+    LaunchedEffect(reducedMotion) {
+        if (!reducedMotion) {
+            alpha.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 600),
+            )
+        }
     }
 
     Column(
@@ -273,7 +289,7 @@ private fun WelcomeStep() {
                 },
             contentAlignment = Alignment.Center,
         ) {
-            HandWaveIllustration()
+            HandWaveIllustration(reducedMotion = reducedMotion)
         }
 
         Spacer(modifier = Modifier.height(Dimens.spacing32))
@@ -301,7 +317,6 @@ private fun CameraPermissionStep(
     onOpenSettings: () -> Unit,
 ) {
     val context = LocalContext.current
-    val haptics = LocalHapticFeedback.current
 
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
@@ -364,7 +379,6 @@ private fun AccessibilityPermissionStep(
     onOpenSettings: () -> Unit,
 ) {
     val context = LocalContext.current
-    val haptics = LocalHapticFeedback.current
 
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
@@ -420,62 +434,9 @@ private fun AccessibilityPermissionStep(
 }
 
 @Composable
-private fun OverlayPermissionStep(
-    isGranted: Boolean,
-    onOpenSettings: () -> Unit,
-) {
-    val context = LocalContext.current
-    val haptics = LocalHapticFeedback.current
-
-    Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        OverlayIllustration(isGranted = isGranted)
-
-        Spacer(modifier = Modifier.height(Dimens.spacing32))
-
-        Text(
-            text = stringResource(R.string.onboarding_overlay_title),
-            style = MaterialTheme.typography.headlineMedium,
-            color = MaterialTheme.colorScheme.onBackground,
-        )
-
-        Spacer(modifier = Modifier.height(Dimens.spacing12))
-
-        Text(
-            text = stringResource(R.string.onboarding_overlay_rationale),
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-
-        Spacer(modifier = Modifier.height(Dimens.spacing32))
-
-        if (isGranted) {
-            PermissionGrantedBadge()
-        } else {
-            Button(
-                onClick = onOpenSettings,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .semantics {
-                        contentDescription = context.getString(
-                            R.string.onboarding_overlay_button_desc,
-                        )
-                    },
-                shape = RoundedCornerShape(Dimens.buttonCornerRadius),
-            ) {
-                Text(text = stringResource(R.string.onboarding_overlay_button))
-            }
-        }
-    }
-}
-
-@Composable
 private fun PermissionGrantedBadge() {
     val context = LocalContext.current
-    val haptics = LocalHapticFeedback.current
+    val successColor = MaterialTheme.colorScheme.secondary
     val scale = remember { Animatable(0f) }
 
     LaunchedEffect(Unit) {
@@ -503,14 +464,14 @@ private fun PermissionGrantedBadge() {
         Icon(
             imageVector = Icons.Default.Check,
             contentDescription = null,
-            tint = SuccessGreen,
+            tint = successColor,
             modifier = Modifier.size(Dimens.iconLarge),
         )
         Spacer(modifier = Modifier.width(Dimens.spacing8))
         Text(
             text = stringResource(R.string.onboarding_permission_granted),
             style = MaterialTheme.typography.titleMedium,
-            color = SuccessGreen,
+            color = successColor,
         )
     }
 }
@@ -522,7 +483,7 @@ private fun PageIndicator(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val haptics = LocalHapticFeedback.current
+    val primaryColor = MaterialTheme.colorScheme.primary
 
     Row(
         modifier = modifier.semantics {
@@ -538,7 +499,7 @@ private fun PageIndicator(
         repeat(pageCount) { index ->
             val isSelected = index == currentPage
             val color = if (isSelected) {
-                ElectricBlue
+                primaryColor
             } else {
                 MaterialTheme.colorScheme.outline
             }
@@ -580,18 +541,14 @@ private fun NavigationControls(
                 Text(text = stringResource(R.string.onboarding_back))
             }
         } else {
-            // Fix (verified critical #3): an exit on the very first page made
-            // the funnel inescapable without grants; Skip goes straight to Home.
-            TextButton(onClick = onSkip) {
-                Text(text = stringResource(R.string.onboarding_skip))
-            }
+            Spacer(modifier = Modifier.width(1.dp))
         }
 
-        androidx.compose.foundation.layout.Row(
+        Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(Dimens.spacing8),
         ) {
-            // Skip stays available on every gated page until setup is complete.
+            // Single Skip button available on every page until final setup is complete.
             if (!(currentPage == pageCount - 1 && canProceed)) {
                 TextButton(onClick = onSkip) {
                     Text(text = stringResource(R.string.onboarding_skip))
@@ -623,9 +580,10 @@ private fun NavigationControls(
 }
 
 @Composable
-private fun HandWaveIllustration() {
+private fun HandWaveIllustration(reducedMotion: Boolean = false) {
+    val primaryColor = MaterialTheme.colorScheme.primary
     val infiniteTransition = rememberInfiniteTransition(label = "hand_wave")
-    val waveAngle by infiniteTransition.animateFloat(
+    val animatedWaveAngle by infiniteTransition.animateFloat(
         initialValue = -15f,
         targetValue = 15f,
         animationSpec = infiniteRepeatable(
@@ -634,6 +592,7 @@ private fun HandWaveIllustration() {
         ),
         label = "wave_angle",
     )
+    val waveAngle = if (reducedMotion) 0f else animatedWaveAngle
 
     Canvas(modifier = Modifier.fillMaxSize()) {
         val centerX = size.width / 2f
@@ -643,7 +602,7 @@ private fun HandWaveIllustration() {
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    ElectricBlue.copy(alpha = 0.15f),
+                    primaryColor.copy(alpha = 0.15f),
                     Color.Transparent,
                 ),
                 center = Offset(centerX, centerY),
@@ -663,14 +622,14 @@ private fun HandWaveIllustration() {
 
             drawPath(
                 path = palmPath,
-                color = ElectricBlue,
+                color = primaryColor,
                 style = Stroke(width = 3f * handScale, cap = StrokeCap.Round, join = StrokeJoin.Round),
             )
 
             val fingerOffsets = listOf(-20f, -8f, 4f, 16f)
             fingerOffsets.forEach { xOffset ->
                 drawLine(
-                    color = ElectricBlue,
+                    color = primaryColor,
                     start = Offset(centerX + xOffset * handScale, centerY - 40f * handScale),
                     end = Offset(centerX + (xOffset - 2f) * handScale, centerY - 70f * handScale),
                     strokeWidth = 3f * handScale,
@@ -679,7 +638,7 @@ private fun HandWaveIllustration() {
             }
 
             drawLine(
-                color = ElectricBlue,
+                color = primaryColor,
                 start = Offset(centerX - 30f * handScale, centerY - 25f * handScale),
                 end = Offset(centerX - 48f * handScale, centerY - 50f * handScale),
                 strokeWidth = 3f * handScale,
@@ -691,7 +650,9 @@ private fun HandWaveIllustration() {
 
 @Composable
 private fun CameraIllustration(isGranted: Boolean) {
-    val tint = if (isGranted) SuccessGreen else ElectricBlue
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val successColor = MaterialTheme.colorScheme.secondary
+    val tint = if (isGranted) successColor else primaryColor
 
     Canvas(modifier = Modifier.size(Dimens.onboardingIllustrationSize)) {
         val centerX = size.width / 2f
@@ -730,7 +691,7 @@ private fun CameraIllustration(isGranted: Boolean) {
         if (isGranted) {
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(SuccessGreen.copy(alpha = 0.2f), Color.Transparent),
+                    colors = listOf(successColor.copy(alpha = 0.2f), Color.Transparent),
                     center = Offset(centerX, centerY),
                     radius = 60f * camScale,
                 ),
@@ -741,7 +702,9 @@ private fun CameraIllustration(isGranted: Boolean) {
 
 @Composable
 private fun AccessibilityIllustration(isGranted: Boolean) {
-    val tint = if (isGranted) SuccessGreen else ElectricBlue
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val successColor = MaterialTheme.colorScheme.secondary
+    val tint = if (isGranted) successColor else primaryColor
     val outlineColor = MaterialTheme.colorScheme.outline
 
     Canvas(modifier = Modifier.size(Dimens.onboardingIllustrationSize)) {
@@ -804,7 +767,7 @@ private fun AccessibilityIllustration(isGranted: Boolean) {
 
         val toggleX = if (isGranted) centerX + 83f * accScale else centerX + 65f * accScale
         drawCircle(
-            color = if (isGranted) SuccessGreen else outlineColor,
+            color = if (isGranted) successColor else outlineColor,
             center = Offset(toggleX, centerY - 17.5f * accScale),
             radius = 8f * accScale,
         )
@@ -812,80 +775,16 @@ private fun AccessibilityIllustration(isGranted: Boolean) {
 }
 
 @Composable
-private fun OverlayIllustration(isGranted: Boolean) {
-    val tint = if (isGranted) SuccessGreen else ElectricBlue
-
-    Canvas(modifier = Modifier.size(Dimens.onboardingIllustrationSize)) {
-        val centerX = size.width / 2f
-        val centerY = size.height / 2f
-        val olScale = size.minDimension / 240f
-
-        drawRoundRect(
-            color = tint.copy(alpha = 0.3f),
-            topLeft = Offset(centerX - 55f * olScale, centerY - 40f * olScale),
-            size = Size(110f * olScale, 80f * olScale),
-            cornerRadius = CornerRadius(8f * olScale),
-        )
-
-        drawRoundRect(
-            color = tint,
-            topLeft = Offset(centerX - 55f * olScale, centerY - 40f * olScale),
-            size = Size(110f * olScale, 80f * olScale),
-            cornerRadius = CornerRadius(8f * olScale),
-            style = Stroke(width = 3f * olScale),
-        )
-
-        drawRoundRect(
-            color = tint,
-            topLeft = Offset(centerX - 35f * olScale, centerY - 25f * olScale),
-            size = Size(70f * olScale, 35f * olScale),
-            cornerRadius = CornerRadius(4f * olScale),
-        )
-
-        drawCircle(
-            color = Color.White,
-            center = Offset(centerX, centerY - 7.5f * olScale),
-            radius = 10f * olScale,
-        )
-
-        drawLine(
-            color = Color.White,
-            start = Offset(centerX - 5f * olScale, centerY - 7.5f * olScale),
-            end = Offset(centerX + 5f * olScale, centerY - 7.5f * olScale),
-            strokeWidth = 2f * olScale,
-            cap = StrokeCap.Round,
-        )
-
-        drawLine(
-            color = Color.White,
-            start = Offset(centerX, centerY - 12.5f * olScale),
-            end = Offset(centerX, centerY - 2.5f * olScale),
-            strokeWidth = 2f * olScale,
-            cap = StrokeCap.Round,
-        )
-
-        if (isGranted) {
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(SuccessGreen.copy(alpha = 0.15f), Color.Transparent),
-                    center = Offset(centerX, centerY),
-                    radius = 70f * olScale,
-                ),
-            )
-        }
-    }
-}
-
-@Composable
 private fun GestureTutorialStep(
     allPermissionsGranted: Boolean,
+    reducedMotion: Boolean = false,
 ) {
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        GestureTutorialIllustration()
+        GestureTutorialIllustration(reducedMotion = reducedMotion)
 
         Spacer(modifier = Modifier.height(Dimens.spacing32))
 
@@ -949,7 +848,6 @@ private fun GestureTutorialStep(
             )
             Spacer(modifier = Modifier.height(Dimens.spacing8))
         }
-
     }
 }
 
@@ -990,9 +888,11 @@ private fun GestureItem(
 }
 
 @Composable
-private fun GestureTutorialIllustration() {
+private fun GestureTutorialIllustration(reducedMotion: Boolean = false) {
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val successColor = MaterialTheme.colorScheme.secondary
     val infiniteTransition = rememberInfiniteTransition(label = "tutorial")
-    val pulseScale by infiniteTransition.animateFloat(
+    val animatedPulseScale by infiniteTransition.animateFloat(
         initialValue = 0.95f,
         targetValue = 1.05f,
         animationSpec = infiniteRepeatable(
@@ -1001,6 +901,7 @@ private fun GestureTutorialIllustration() {
         ),
         label = "pulse_scale",
     )
+    val pulseScale = if (reducedMotion) 1f else animatedPulseScale
 
     Canvas(
         modifier = Modifier
@@ -1008,7 +909,7 @@ private fun GestureTutorialIllustration() {
             .graphicsLayer {
                 scaleX = pulseScale
                 scaleY = pulseScale
-            }
+            },
     ) {
         val centerX = size.width / 2f
         val centerY = size.height / 2f
@@ -1018,7 +919,7 @@ private fun GestureTutorialIllustration() {
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    ElectricBlue.copy(alpha = 0.2f),
+                    primaryColor.copy(alpha = 0.2f),
                     Color.Transparent,
                 ),
                 center = Offset(centerX, centerY),
@@ -1038,7 +939,7 @@ private fun GestureTutorialIllustration() {
 
         drawPath(
             path = palmPath,
-            color = ElectricBlue,
+            color = primaryColor,
             style = Stroke(width = 3f * scale, cap = StrokeCap.Round, join = StrokeJoin.Round),
         )
 
@@ -1046,7 +947,7 @@ private fun GestureTutorialIllustration() {
         val fingerOffsets = listOf(-20f, -8f, 4f, 16f)
         fingerOffsets.forEach { xOffset ->
             drawLine(
-                color = ElectricBlue,
+                color = primaryColor,
                 start = Offset(centerX + xOffset * scale, centerY - 40f * scale),
                 end = Offset(centerX + (xOffset - 2f) * scale, centerY - 70f * scale),
                 strokeWidth = 3f * scale,
@@ -1056,7 +957,7 @@ private fun GestureTutorialIllustration() {
 
         // Thumb
         drawLine(
-            color = ElectricBlue,
+            color = primaryColor,
             start = Offset(centerX - 30f * scale, centerY - 25f * scale),
             end = Offset(centerX - 48f * scale, centerY - 50f * scale),
             strokeWidth = 3f * scale,
@@ -1067,14 +968,14 @@ private fun GestureTutorialIllustration() {
         val indicatorRadius = 4f * scale
         val indicatorDistance = 80f * scale
         val angles = listOf(0f, 90f, 180f, 270f)
-        
+
         angles.forEach { angle ->
             val radians = Math.toRadians(angle.toDouble())
             val x = centerX + indicatorDistance * Math.cos(radians).toFloat()
             val y = centerY + indicatorDistance * Math.sin(radians).toFloat()
-            
+
             drawCircle(
-                color = SuccessGreen,
+                color = successColor,
                 radius = indicatorRadius,
                 center = Offset(x, y),
             )

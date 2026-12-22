@@ -252,7 +252,7 @@
 
     <!-- Accessibility Service -->
     <string name="accessibility_service_name">AirControl</string>
-    <string name="accessibility_service_description">AirControl uses accessibility to perform gestures on your behalf based on hand tracking. This allows scrolling, navigation, and cursor control without touching the screen. No window content is read.</string>
+    <string name="accessibility_service_description">AirControl uses accessibility to perform gestures on your behalf based on hand tracking. To feel like a native pointer, it may read limited UI metadata under the cursor (window bounds, package name, child count, clickable, editable, and supported click actions) and soft keyboard bounds on-device. Nothing is recorded or transmitted.</string>
 
     <!-- Error toasts -->
     <string name="injection_failed_toast">AirControl failed to start gesture tracking. Please disable and re-enable the accessibility service.</string>
@@ -469,4 +469,33 @@
     <string name="home_diagnostics_subtitle">Live FPS telemetry, response profile switcher, and tap arena</string>
     <string name="settings_advanced_toggle">Advanced Settings</string>
     <string name="settings_advanced_subtitle">GPU acceleration, palm-to-home, scroll rules, and power options</string>
+
+    <!-- Startup error screen -->
+    <string name="error_loading_settings">Could not load your saved settings. You can retry or continue with defaults.</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_continue">Continue</string>
+
+    <!-- Animated power button & HUD -->
+    <string name="power_toggle_default_cd">Power toggle</string>
+    <string name="power_state_active">Active</string>
+    <string name="power_state_paused">Paused</string>
+    <string name="power_state_off">Off</string>
+    <string name="hud_dual_hand_lock">DUAL-HAND LOCK // 2×21-PT</string>
+    <string name="hud_biometric_lock">BIOMETRIC LOCK // 21-PT</string>
+    <string name="hud_scanning_field">SCANNING OPTICAL FIELD</string>
+    <string name="hud_no_target">NO TARGET</string>
+    <string name="hud_raise_hands_hint">Raise one or both hands in front of the camera</string>
+    <string name="hud_pinch_hands_footer">PINCH TENSION: %1$d%%  •  HANDS: %2$d/2</string>
+    <string name="hud_last_action">LAST: %1$s</string>
+    <string name="hud_state_label">STATE: %1$s</string>
+
+    <!-- Native HID Mouse state labels -->
+    <string name="hid_state_off">Off</string>
+    <string name="hid_state_unsupported">Unsupported</string>
+    <string name="hid_state_available">Bluetooth off</string>
+    <string name="hid_state_registering">Registering…</string>
+    <string name="hid_state_registered">Ready to connect</string>
+    <string name="hid_state_connecting">Connecting…</string>
+    <string name="hid_state_connected">Connected</string>
+    <string name="hid_state_error">Error</string>
 </resources>

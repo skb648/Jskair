@@ -1,5 +1,6 @@
 package com.aircontrol.ui.gesturemap
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
@@ -25,10 +26,24 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.VolumeDown
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.OpenWith
+import androidx.compose.material.icons.filled.PanTool
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Screenshot
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -46,32 +61,24 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aircontrol.R
 import com.aircontrol.accessibility.GestureAction
 import com.aircontrol.accessibility.displayNameRes
 import com.aircontrol.data.model.GestureMapEntry
 import com.aircontrol.ui.Dimens
 import com.aircontrol.ui.components.HandPoseIcon
-import com.aircontrol.ui.theme.ElectricBlue
-import com.aircontrol.ui.theme.SuccessGreen
-import com.aircontrol.ui.theme.TextSecondary
-import com.aircontrol.ui.theme.WarningOrange
-import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -79,14 +86,17 @@ fun GestureMapScreen(
     onNavigateBack: () -> Unit,
     viewModel: GestureMapViewModel = hiltViewModel(),
 ) {
-    val config by viewModel.gestureMapConfig.collectAsState()
-    val showActionSheet by viewModel.showActionSheet.collectAsState()
-    val selectedEntry by viewModel.selectedEntry.collectAsState()
-    val conflictInfo by viewModel.conflictInfo.collectAsState()
-    val showResetSnackbar by viewModel.showResetSnackbar.collectAsState()
+    val config by viewModel.gestureMapConfig.collectAsStateWithLifecycle()
+    val showActionSheet by viewModel.showActionSheet.collectAsStateWithLifecycle()
+    val selectedEntry by viewModel.selectedEntry.collectAsStateWithLifecycle()
+    val conflictInfo by viewModel.conflictInfo.collectAsStateWithLifecycle()
+    val showResetSnackbar by viewModel.showResetSnackbar.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
-    val scope = rememberCoroutineScope()
+
+    BackHandler(enabled = showActionSheet) {
+        viewModel.dismissActionSheet()
+    }
 
     // Resolve string resources in the composable scope (stringResource can't be
     // called inside LaunchedEffect, which is a suspend lambda).
@@ -159,7 +169,7 @@ fun GestureMapScreen(
                     Text(
                         text = stringResource(R.string.gesture_map_description),
                         style = MaterialTheme.typography.bodyMedium,
-                        color = TextSecondary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(vertical = Dimens.spacing8),
                     )
                 }
@@ -190,8 +200,7 @@ fun GestureMapScreen(
                         role = Role.Button,
                         onClickLabel = stringResource(R.string.gesture_map_dismiss_cd),
                         onClick = { viewModel.dismissActionSheet() },
-                    )
-                    .semantics { contentDescription = "Dismiss" },
+                    ),
             ) {
                 Box(
                     modifier = Modifier
@@ -225,6 +234,9 @@ private fun GestureMapItem(
     entry: GestureMapEntry,
     onClick: () -> Unit,
 ) {
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val successColor = MaterialTheme.colorScheme.secondary
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -248,7 +260,7 @@ private fun GestureMapItem(
             HandPoseIcon(
                 poseKey = entry.key,
                 size = 44.dp,
-                color = if (entry.action != GestureAction.NONE) ElectricBlue else TextSecondary,
+                color = if (entry.action != GestureAction.NONE) primaryColor else mutedColor,
             )
 
             Spacer(modifier = Modifier.width(Dimens.spacing16))
@@ -258,18 +270,14 @@ private fun GestureMapItem(
                 Text(
                     text = entry.label,
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Medium,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = formatActionName(entry.action),
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (entry.action != GestureAction.NONE) {
-                        ElectricBlue
-                    } else {
-                        TextSecondary
-                    },
+                    color = if (entry.action != GestureAction.NONE) primaryColor else mutedColor,
                 )
             }
 
@@ -279,7 +287,7 @@ private fun GestureMapItem(
                     modifier = Modifier
                         .size(8.dp)
                         .clip(CircleShape)
-                        .background(SuccessGreen),
+                        .background(successColor),
                 )
             } else {
                 Box(
@@ -302,6 +310,7 @@ private fun ActionSelectionSheet(
     onConflictCancel: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val warningColor = MaterialTheme.colorScheme.tertiary
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(topStart = Dimens.cardCornerRadius, topEnd = Dimens.cardCornerRadius),
@@ -320,16 +329,16 @@ private fun ActionSelectionSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = selectedEntry?.label ?: stringResource(R.string.gesture_map_select_action_prompt),
                         style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
                     )
                     Text(
                         text = stringResource(R.string.gesture_map_select_action),
                         style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 IconButton(onClick = onDismiss) {
@@ -349,7 +358,7 @@ private fun ActionSelectionSheet(
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         colors = CardDefaults.cardColors(
-                            containerColor = WarningOrange.copy(alpha = 0.12f),
+                            containerColor = warningColor.copy(alpha = 0.12f),
                         ),
                         shape = RoundedCornerShape(12.dp),
                     ) {
@@ -360,15 +369,15 @@ private fun ActionSelectionSheet(
                                 Icon(
                                     imageVector = Icons.Default.Warning,
                                     contentDescription = null,
-                                    tint = WarningOrange,
+                                    tint = warningColor,
                                     modifier = Modifier.size(Dimens.iconMedium),
                                 )
                                 Spacer(modifier = Modifier.width(Dimens.spacing8))
                                 Text(
                                     text = stringResource(R.string.gesture_map_conflict_title),
                                     style = MaterialTheme.typography.titleSmall,
-                                    color = WarningOrange,
-                                    fontWeight = FontWeight.SemiBold,
+                                    color = warningColor,
+                                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
                                 )
                             }
                             Spacer(modifier = Modifier.height(Dimens.spacing4))
@@ -439,13 +448,15 @@ private fun ActionOption(
     isSelected: Boolean,
     onClick: () -> Unit,
 ) {
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(
-                if (isSelected) ElectricBlue.copy(alpha = 0.12f)
-                else MaterialTheme.colorScheme.surface
+                if (isSelected) primaryColor.copy(alpha = 0.12f)
+                else MaterialTheme.colorScheme.surface,
             )
             .clickable(
                 role = Role.Button,
@@ -457,21 +468,21 @@ private fun ActionOption(
         Icon(
             imageVector = actionIcon(action),
             contentDescription = null,
-            tint = if (isSelected) ElectricBlue else TextSecondary,
+            tint = if (isSelected) primaryColor else mutedColor,
             modifier = Modifier.size(Dimens.iconMedium),
         )
         Spacer(modifier = Modifier.width(Dimens.spacing12))
         Text(
             text = formatActionName(action),
             style = MaterialTheme.typography.bodyLarge,
-            color = if (isSelected) ElectricBlue else MaterialTheme.colorScheme.onSurface,
+            color = if (isSelected) primaryColor else MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.weight(1f),
         )
         if (isSelected) {
             Icon(
                 imageVector = Icons.Default.Check,
                 contentDescription = stringResource(R.string.gesture_map_selected_cd),
-                tint = ElectricBlue,
+                tint = primaryColor,
                 modifier = Modifier.size(Dimens.iconMedium),
             )
         }
@@ -484,22 +495,22 @@ private fun formatActionName(action: GestureAction): String =
 
 private fun actionIcon(action: GestureAction): ImageVector = when (action) {
     GestureAction.NONE -> Icons.Default.Close
-    GestureAction.SCROLL_UP -> Icons.Default.SwapHoriz // rotated conceptually
-    GestureAction.SCROLL_DOWN -> Icons.Default.SwapHoriz
-    GestureAction.SCROLL_LEFT -> Icons.Default.SwapHoriz
-    GestureAction.SCROLL_RIGHT -> Icons.Default.SwapHoriz
+    GestureAction.SCROLL_UP -> Icons.Default.ArrowUpward
+    GestureAction.SCROLL_DOWN -> Icons.Default.ArrowDownward
+    GestureAction.SCROLL_LEFT -> Icons.AutoMirrored.Filled.ArrowBack
+    GestureAction.SCROLL_RIGHT -> Icons.AutoMirrored.Filled.ArrowForward
     GestureAction.BACK -> Icons.AutoMirrored.Filled.ArrowBack
-    GestureAction.HOME -> Icons.Default.Check
-    GestureAction.RECENTS -> Icons.Default.SwapHoriz
-    GestureAction.NOTIFICATIONS -> Icons.Default.Warning
-    GestureAction.QUICK_SETTINGS -> Icons.Default.Settings
-    GestureAction.VOLUME_UP -> Icons.Default.Check
-    GestureAction.VOLUME_DOWN -> Icons.Default.Close
-    GestureAction.MEDIA_PLAY_PAUSE -> Icons.Default.Check
-    GestureAction.SCREENSHOT -> Icons.Default.Check
-    GestureAction.LOCK_SCREEN -> Icons.Default.Close
-    GestureAction.TAP -> Icons.Default.Check
-    GestureAction.DOUBLE_TAP -> Icons.Default.Check
-    GestureAction.LONG_PRESS -> Icons.Default.Check
-    GestureAction.DRAG -> Icons.Default.SwapHoriz
+    GestureAction.HOME -> Icons.Default.Home
+    GestureAction.RECENTS -> Icons.Default.History
+    GestureAction.NOTIFICATIONS -> Icons.Default.Notifications
+    GestureAction.QUICK_SETTINGS -> Icons.Default.Tune
+    GestureAction.VOLUME_UP -> Icons.AutoMirrored.Filled.VolumeUp
+    GestureAction.VOLUME_DOWN -> Icons.AutoMirrored.Filled.VolumeDown
+    GestureAction.MEDIA_PLAY_PAUSE -> Icons.Default.PlayArrow
+    GestureAction.SCREENSHOT -> Icons.Default.Screenshot
+    GestureAction.LOCK_SCREEN -> Icons.Default.Lock
+    GestureAction.TAP -> Icons.Default.TouchApp
+    GestureAction.DOUBLE_TAP -> Icons.Default.TouchApp
+    GestureAction.LONG_PRESS -> Icons.Default.PanTool
+    GestureAction.DRAG -> Icons.Default.OpenWith
 }

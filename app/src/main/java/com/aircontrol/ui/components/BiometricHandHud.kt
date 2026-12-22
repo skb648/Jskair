@@ -33,11 +33,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.aircontrol.R
 import com.aircontrol.gesture.model.GestureEngineState
 import com.aircontrol.gesture.model.Pose
 import com.aircontrol.ui.theme.ElectricBlue
@@ -89,6 +91,7 @@ fun BiometricHandHud(
     lastActionLabel: String = "",
     hudHeight: Dp = 190.dp,
     modifier: Modifier = Modifier,
+    reducedMotion: Boolean = false,
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "hud_scan")
     val scanRatio by infiniteTransition.animateFloat(
@@ -102,7 +105,9 @@ fun BiometricHandHud(
     )
 
     val effectiveHands = if (trackedHands.isNotEmpty()) {
-        trackedHands.filter { it.landmarks.size >= 21 }
+        trackedHands.filter { it.landmarks.size >= 21 }.sortedBy { track ->
+            track.landmarks.map { it.first.takeIf(Float::isFinite) ?: 0.5f }.average()
+        }
     } else if (handDetected && landmarks.size >= 21) {
         listOf(
             HudHandTrack(
@@ -160,9 +165,9 @@ fun BiometricHandHud(
                         .background(if (anyHandVisible) stateColor else Color(0xFF475569)),
                 )
                 val headerTitle = when {
-                    effectiveHands.size >= 2 -> "DUAL-HAND LOCK // 2×21-PT"
-                    anyHandVisible -> "BIOMETRIC LOCK // 21-PT"
-                    else -> "SCANNING OPTICAL FIELD"
+                    effectiveHands.size >= 2 -> stringResource(R.string.hud_dual_hand_lock)
+                    anyHandVisible -> stringResource(R.string.hud_biometric_lock)
+                    else -> stringResource(R.string.hud_scanning_field)
                 }
                 Text(
                     text = headerTitle,
@@ -176,7 +181,7 @@ fun BiometricHandHud(
             }
 
             val poseLabel = when {
-                !anyHandVisible -> "NO TARGET"
+                !anyHandVisible -> stringResource(R.string.hud_no_target)
                 currentPose != Pose.NONE -> currentPose.name.replace('_', ' ')
                 else -> engineState.name
             }
@@ -271,12 +276,12 @@ fun BiometricHandHud(
                         val cxNorm = (minX + maxX) * 0.5f
                         val cyNorm = (minY + maxY) * 0.5f
 
-                        // When two hands are visible, place them in left/right sub-viewports ordered by horizontal camera position
-                        // or track order so both 21-point skeletons are crisp and never overlap into an unreadable tangle.
+                        // effectiveHands is sorted left-to-right by cxNorm so each hand gets
+                        // its own sub-viewport and two hands never draw on top of each other.
                         val viewportCenterX = if (!isDual) {
                             w * 0.5f
                         } else {
-                            if (cxNorm <= 0.5f) w * 0.27f else w * 0.73f
+                            if (handIdx == 0) w * 0.27f else w * 0.73f
                         }
                         val availWidth = if (isDual) w * 0.44f else w
                         val scale = (minOf(availWidth, h) * 0.72f) / maxOf(spanX, spanY)
@@ -363,14 +368,16 @@ fun BiometricHandHud(
                         }
                     }
                 } else {
-                    // Idle scanning reticle + horizontal laser sweep
-                    val scanY = h * scanRatio
-                    drawLine(
-                        color = ElectricBlue.copy(alpha = 0.28f),
-                        start = Offset(w * 0.08f, scanY),
-                        end = Offset(w * 0.92f, scanY),
-                        strokeWidth = 1.5f * density,
-                    )
+                    // Idle scanning reticle + optional horizontal laser sweep
+                    if (!reducedMotion) {
+                        val scanY = h * scanRatio
+                        drawLine(
+                            color = ElectricBlue.copy(alpha = 0.28f),
+                            start = Offset(w * 0.08f, scanY),
+                            end = Offset(w * 0.92f, scanY),
+                            strokeWidth = 1.5f * density,
+                        )
+                    }
                     val r = minOf(w, h) * 0.24f
                     drawCircle(
                         color = ElectricBlue.copy(alpha = 0.2f),
@@ -386,7 +393,7 @@ fun BiometricHandHud(
 
             if (!anyHandVisible) {
                 Text(
-                    text = "Raise one or both hands in front of the camera",
+                    text = stringResource(R.string.hud_raise_hands_hint),
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary,
                 )
@@ -403,7 +410,7 @@ fun BiometricHandHud(
         ) {
             val pinchPct = (pinchProximity * 100).toInt().coerceIn(0, 100)
             Text(
-                text = "PINCH TENSION: $pinchPct%  •  HANDS: ${effectiveHands.size}/2",
+                text = stringResource(R.string.hud_pinch_hands_footer, pinchPct, effectiveHands.size),
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontFamily = FontFamily.Monospace,
                     fontSize = 10.sp,
@@ -413,7 +420,7 @@ fun BiometricHandHud(
 
             if (lastActionLabel.isNotBlank()) {
                 Text(
-                    text = "LAST: $lastActionLabel",
+                    text = stringResource(R.string.hud_last_action, lastActionLabel),
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.SemiBold,
@@ -423,7 +430,7 @@ fun BiometricHandHud(
                 )
             } else {
                 Text(
-                    text = "STATE: ${engineState.name}",
+                    text = stringResource(R.string.hud_state_label, engineState.name),
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontFamily = FontFamily.Monospace,
                         fontSize = 10.sp,

@@ -6,8 +6,10 @@ AirControl uses `android.accessibilityservice.AccessibilityService` to enable sy
 ## Declared Capabilities
 ```xml
 <accessibility-service
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagDefault|flagRetrieveInteractiveWindows"
     android:canPerformGestures="true"
-    android:canRetrieveWindowContent="false"
+    android:canRetrieveWindowContent="true"
     android:notificationTimeout="100" />
 ```
 
@@ -21,12 +23,12 @@ AirControl's Accessibility Service allows users with motor impairments—or anyo
    - `dispatchGesture()` for touch simulations (tap, scroll, drag)
    - `performGlobalAction()` for navigation (back, home, recents, notifications)
    - `AudioManager` for volume and media control
+4. For native-like cursor feedback and accidental-click protection over soft keyboards, bounded on-device window/node metadata is inspected under the cursor (window bounds, soft keyboard bounds, package name, child count, class, clickable, editable, and supported click action). No raw `AccessibilityNodeInfo` is retained after lookup.
 
 ## What We Do NOT Do
-- Read or observe any on-screen content or window hierarchy
-- Collect, transmit, or store any user data
-- Intercept or modify user input
-- Access personal information (messages, contacts, etc.)
+- Read or extract user-entered text, messages, contacts, or full screen contents
+- Collect, transmit, or store any user data or UI hierarchy snapshots
+- Intercept or modify user touch input
 - Require network access
 
 ## User Control

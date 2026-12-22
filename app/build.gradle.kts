@@ -89,7 +89,7 @@ android {
             isIncludeAndroidResources = true
             isReturnDefaultValues = false
             all {
-                it.maxHeapSize = "256m"
+                it.maxHeapSize = "1024m"
                 it.jvmArgs("-XX:+EnableDynamicAgentLoading")
             }
         }

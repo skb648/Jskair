@@ -16,9 +16,12 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
@@ -87,6 +90,14 @@ class GazeCalibrationViewModel @Inject constructor(
 
     private val _uiState = MutableStateFlow(GazeCalibrationState())
     val uiState: StateFlow<GazeCalibrationState> = _uiState.asStateFlow()
+
+    val reducedMotion: StateFlow<Boolean> = settingsRepository.userPreferences
+        .map { it.reducedMotion }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = false,
+        )
 
     // Fit quality of the last successful save (for the complete screen).
     private var savedP95: Float? = null
