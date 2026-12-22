@@ -96,7 +96,7 @@ class CameraService : LifecycleService() {
          *  10-15 s before recovery; 3 s/3 s lands around 6-8 s worst case. */
         private const val WATCHDOG_PERIOD_MS = 3_000L
 
-        /** Fluid up-to-60 FPS analysis rate while eye tracking is active for ultra-low-latency gaze. */
+        /** Capped at 30 FPS while eye tracking is active to balance gaze latency and thermals. */
         private const val EYE_MODE_FPS_CAP = 30
 
         /** After a tracker is found missing, retry every N ticks. */
@@ -150,10 +150,13 @@ class CameraService : LifecycleService() {
         private val _userPaused = MutableStateFlow(false)
         val isUserPaused: StateFlow<Boolean> = _userPaused.asStateFlow()
 
+        private val stateLock = Any()
         private fun publishState(state: ServiceState) {
-            _state.value = state
-            _isRunning.value = state.isRunning
-            _isPaused.value = state.isPaused
+            synchronized(stateLock) {
+                _state.value = state
+                _isRunning.value = state.isRunning
+                _isPaused.value = state.isPaused
+            }
         }
 
         fun resetState() = publishState(ServiceState())
@@ -166,9 +169,12 @@ class CameraService : LifecycleService() {
         // published a STOPPED state over the new RUNNING state, which made the
         // analyzer drop every frame ("service is on but nothing works").
         private val instanceCounter = java.util.concurrent.atomic.AtomicLong(0L)
+        private val teardownLock = Any()
         @Volatile private var activeInstanceId: Long = 0L
         @Volatile private var pendingTeardown: kotlinx.coroutines.Job? = null
         private const val TEARDOWN_WAIT_MS = 3_000L
+        private const val ORIENTATION_HYSTERESIS_DEG = 10
+        private const val SEVERE_FPS_CAP = 5
     }
 
     private var instanceId: Long = 0L
@@ -187,10 +193,10 @@ class CameraService : LifecycleService() {
     )
     private val lifecycleMutex = Mutex()
 
-    private var analysisExecutor: java.util.concurrent.ExecutorService? = null
+    @Volatile private var analysisExecutor: java.util.concurrent.ExecutorService? = null
 
-    private var cameraProvider: ProcessCameraProvider? = null
-    private var imageAnalysis: ImageAnalysis? = null
+    @Volatile private var cameraProvider: ProcessCameraProvider? = null
+    @Volatile private var imageAnalysis: ImageAnalysis? = null
     /**
      * False whenever the camera device is released - while the screen is off or while
      * we are thermally paused. The session stays alive (same foreground service, same
@@ -202,16 +208,20 @@ class CameraService : LifecycleService() {
     @Volatile private var acceptingFrames = false
     @Volatile private var bindInProgress = false
     @Volatile private var desiredTrackingEnabled = false
+    @Volatile private var isDestroyed = false
     @Volatile private var lifecycleGeneration = 0L
     private var cameraRetryJob: Job? = null
+    private var faceRebuildJob: Job? = null
     private val nextFrameId = java.util.concurrent.atomic.AtomicLong(0L)
 
     @Volatile private var userPaused = false
     // Fix (audit #21): pause raised by the system (screen off), revivable.
     @Volatile private var systemPaused = false
     @Volatile private var thermalPaused = false
+    @Volatile private var thermalFpsCap: Int? = null
     @Volatile private var lastFrameTimestampMs: Long = 0L
     @Volatile private var lastProcessedFrameMs: Long = 0L
+    @Volatile private var consecutiveConversionFailures: Int = 0
     @Volatile private var configuredFps = 24 // match UserPreferences default (fix #55)
     @Volatile private var eyeTrackingEnabled = false
     @Volatile private var eyeOnlyMode = false
@@ -228,13 +238,13 @@ class CameraService : LifecycleService() {
     private val pipelineJobs = mutableListOf<Job>()
     private val jobsLock = Any()
 
-    /** Guards face-tracker init/close against a fast off→on settings toggle (Fix D7). */
-    private val faceTrackerLock = Any()
+    /** Serializes face-tracker init/close across settings toggle, watchdog rebuild, restart, and teardown. */
+    private val faceTrackerMutex = Mutex()
 
     private lateinit var thermalMonitor: com.aircontrol.tracking.ThermalMonitor
     private var thermalMonitoringJob: Job? = null
     private var thermalRecoveryJob: Job? = null
-    private var postRecoveryFps: Int = 0
+    @Volatile private var postRecoveryFps: Int = 0
 
     /**
      * P0-2: the pixel buffers the analysers draw into — one reusable bitmap per *in-flight* frame,
@@ -261,7 +271,12 @@ class CameraService : LifecycleService() {
     @Volatile
     private var conversionTargetHeight: Int = 0
 
+    private val matrixLock = Any()
     private var cachedRotationDegrees = -1
+    private var cachedSrcW = -1
+    private var cachedSrcH = -1
+    private var cachedTargetW = -1
+    private var cachedTargetH = -1
     private var cachedMatrix: android.graphics.Matrix? = null
     private val bitmapPaint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
 
@@ -286,11 +301,41 @@ class CameraService : LifecycleService() {
     @Volatile private var baseConfiguredFps = 24
 
     private var orientationEventListener: OrientationEventListener? = null
+    @Volatile private var lastOrientationRotation: Int = Surface.ROTATION_0
     private var cameraManager: CameraManager? = null
-    @Volatile private var isCameraConflictPaused = false
+    @Volatile private var targetFrontCameraId: String? = null
+    @Volatile private var cachedFpsRanges: Array<android.util.Range<Int>>? = null
+    private var isCameraConflictPaused = false
+
+    private fun resolveFrontCameraMetadata() {
+        val cm = cameraManager ?: return
+        runCatching {
+            val frontCamId = cm.cameraIdList.firstOrNull { id ->
+                val chars = cm.getCameraCharacteristics(id)
+                chars.get(android.hardware.camera2.CameraCharacteristics.LENS_FACING) ==
+                    android.hardware.camera2.CameraCharacteristics.LENS_FACING_FRONT
+            } ?: return@runCatching
+            targetFrontCameraId = frontCamId
+            val chars = cm.getCameraCharacteristics(frontCamId)
+            cachedFpsRanges = chars.get(
+                android.hardware.camera2.CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES,
+            )
+        }.onFailure {
+            Timber.d(it, "Could not resolve front camera metadata")
+        }
+    }
+
+    private fun isDeviceLockedOrAsleep(): Boolean {
+        val km = getSystemService(KEYGUARD_SERVICE) as? android.app.KeyguardManager
+        val pm = getSystemService(POWER_SERVICE) as? PowerManager
+        return km?.isKeyguardLocked == true || pm?.isInteractive == false
+    }
 
     private val cameraAvailabilityCallback = object : CameraManager.AvailabilityCallback() {
         override fun onCameraUnavailable(cameraId: String) {
+            if (isDestroyed) return
+            val targetId = targetFrontCameraId
+            if (targetId != null && cameraId != targetId) return
             // CameraManager reports the camera as unavailable to *other clients* when
             // this service owns it. Treating that observation as a pause request was
             // the first bad transition in the reported loop: our own unbind made the
@@ -301,26 +346,34 @@ class CameraService : LifecycleService() {
                 Timber.d("Camera %s unavailable while owned by this session; ignoring availability edge", cameraId)
                 return
             }
-            if (desiredTrackingEnabled && _state.value.actualState in setOf(
-                    TrackingState.STARTING,
-                    TrackingState.WAITING_FOR_CAMERA,
-                    TrackingState.RUNNING,
-                    TrackingState.CAMERA_LOST,
-                )
-            ) {
-                Timber.w("Camera %s temporarily unavailable; waiting without tearing down the service", cameraId)
-                isCameraConflictPaused = true
-                serviceScope.launch {
-                    lifecycleMutex.withLock {
-                        if (!desiredTrackingEnabled || lifecycleGeneration != _state.value.generation) return@withLock
+            serviceScope.launch {
+                lifecycleMutex.withLock {
+                    if (isDestroyed || !desiredTrackingEnabled || userPaused || systemPaused || thermalPaused) {
+                        return@withLock
+                    }
+                    if (bindInProgress || cameraBound) return@withLock
+                    if (targetFrontCameraId == null) resolveFrontCameraMetadata()
+                    val resolvedTarget = targetFrontCameraId
+                    if (resolvedTarget != null && cameraId != resolvedTarget) return@withLock
+                    val curState = _state.value.actualState
+                    if (curState in setOf(
+                            TrackingState.STARTING,
+                            TrackingState.WAITING_FOR_CAMERA,
+                            TrackingState.RUNNING,
+                            TrackingState.CAMERA_LOST,
+                        )
+                    ) {
+                        Timber.w("Camera %s temporarily unavailable; waiting without tearing down the service", cameraId)
+                        isCameraConflictPaused = true
                         publishState(_state.value.copy(
                             isRunning = false,
                             isPaused = false,
-                            actualState = if (_state.value.actualState == TrackingState.RUNNING) {
+                            actualState = if (curState == TrackingState.RUNNING) {
                                 TrackingState.CAMERA_LOST
                             } else TrackingState.WAITING_FOR_CAMERA,
                             reason = "camera-unavailable",
                         ))
+                        updateNotification(isPaused = false, isWaiting = true)
                         PerfTelemetry.recordCameraUnavailable(SystemClock.elapsedRealtime())
                     }
                 }
@@ -328,30 +381,38 @@ class CameraService : LifecycleService() {
         }
 
         override fun onCameraAvailable(cameraId: String) {
-            if (!desiredTrackingEnabled || !isCameraConflictPaused) return
-            isCameraConflictPaused = false
+            if (isDestroyed) return
+            val targetId = targetFrontCameraId
+            if (targetId != null && cameraId != targetId) return
             serviceScope.launch {
                 lifecycleMutex.withLock {
-                    if (!desiredTrackingEnabled) return@withLock
+                    if (isDestroyed || !desiredTrackingEnabled || !isCameraConflictPaused ||
+                        userPaused || systemPaused || thermalPaused || cameraBound
+                    ) return@withLock
+                    if (targetFrontCameraId == null) resolveFrontCameraMetadata()
+                    val resolvedTarget = targetFrontCameraId
+                    if (resolvedTarget != null && cameraId != resolvedTarget) return@withLock
+                    if (_state.value.actualState !in setOf(TrackingState.WAITING_FOR_CAMERA, TrackingState.CAMERA_LOST)) {
+                        return@withLock
+                    }
                     // Fix (verified R1): never rebind while the screen is off or
                     // the keyguard is showing. A camera-conflict recovery used to
                     // race the screen-off pause and silently re-enabled the
                     // camera in a pocket/against an ear (privacy + heat + drain).
-                    val km = getSystemService(KEYGUARD_SERVICE) as? android.app.KeyguardManager
-                    val pm = getSystemService(POWER_SERVICE) as? android.os.PowerManager
-                    if (km?.isKeyguardLocked == true || pm?.isInteractive == false) {
+                    if (isDeviceLockedOrAsleep()) {
                         Timber.i("Camera %s available while locked/screen-off; staying unbound", cameraId)
-                        isCameraConflictPaused = true
                         return@withLock
                     }
+                    isCameraConflictPaused = false
                     Timber.i("Camera %s available; lifecycle owner will attempt recovery", cameraId)
+                    val generation = lifecycleGeneration
                     publishState(_state.value.copy(
                         actualState = TrackingState.STARTING,
-                        generation = lifecycleGeneration,
+                        generation = generation,
                         reason = null,
                     ))
-                    val generation = lifecycleGeneration
                     if (attemptCameraBindLocked(generation)) {
+                        if (isDestroyed || !desiredTrackingEnabled || generation != lifecycleGeneration) return@withLock
                         isCameraConflictPaused = false
                         acceptingFrames = true
                         // Fix (verified R5): the conflict out-age can easily
@@ -361,6 +422,7 @@ class CameraService : LifecycleService() {
                         // rebuilt the whole camera graph (a second "blink").
                         lastFrameTimestampMs = 0L
                         lastProcessedFrameMs = SystemClock.elapsedRealtime()
+                        consecutiveConversionFailures = 0
                         publishState(_state.value.copy(
                             isRunning = true,
                             isPaused = false,
@@ -369,11 +431,15 @@ class CameraService : LifecycleService() {
                             desiredTrackingEnabled = true,
                             reason = null,
                         ))
+                        updateNotification(isPaused = false, isThermal = isThermalThrottled())
                     } else {
+                        if (isDestroyed || !desiredTrackingEnabled || generation != lifecycleGeneration) return@withLock
+                        isCameraConflictPaused = true
                         publishState(_state.value.copy(
                             actualState = TrackingState.WAITING_FOR_CAMERA,
                             reason = "camera-unavailable",
                         ))
+                        updateNotification(isPaused = false, isWaiting = true)
                         scheduleCameraRetryLocked(generation)
                     }
                 }
@@ -386,13 +452,18 @@ class CameraService : LifecycleService() {
         orientationEventListener = object : OrientationEventListener(this) {
             override fun onOrientationChanged(orientation: Int) {
                 if (orientation == ORIENTATION_UNKNOWN) return
-                val rotation = when (orientation) {
-                    in 45..134 -> Surface.ROTATION_270
-                    in 135..224 -> Surface.ROTATION_180
-                    in 225..314 -> Surface.ROTATION_90
-                    else -> Surface.ROTATION_0
+                val current = lastOrientationRotation
+                val rotation = when {
+                    orientation in (45 + ORIENTATION_HYSTERESIS_DEG)..(135 - ORIENTATION_HYSTERESIS_DEG) -> Surface.ROTATION_270
+                    orientation in (135 + ORIENTATION_HYSTERESIS_DEG)..(225 - ORIENTATION_HYSTERESIS_DEG) -> Surface.ROTATION_180
+                    orientation in (225 + ORIENTATION_HYSTERESIS_DEG)..(315 - ORIENTATION_HYSTERESIS_DEG) -> Surface.ROTATION_90
+                    orientation >= (315 + ORIENTATION_HYSTERESIS_DEG) || orientation <= (45 - ORIENTATION_HYSTERESIS_DEG) -> Surface.ROTATION_0
+                    else -> current
                 }
-                imageAnalysis?.targetRotation = rotation
+                if (rotation != current) {
+                    lastOrientationRotation = rotation
+                    imageAnalysis?.targetRotation = rotation
+                }
             }
         }.also {
             if (it.canDetectOrientation()) it.enable()
@@ -459,6 +530,7 @@ class CameraService : LifecycleService() {
         val cm = getSystemService(Context.CAMERA_SERVICE) as? CameraManager
         if (cm != null) {
             cameraManager = cm
+            serviceScope.launch(Dispatchers.IO) { resolveFrontCameraMetadata() }
             runCatching { cm.registerAvailabilityCallback(cameraAvailabilityCallback, null) }
         }
         Timber.i("CameraService created")
@@ -468,6 +540,7 @@ class CameraService : LifecycleService() {
     private var isInForeground: Boolean = false
 
     private fun promoteToForegroundOnMainThread(): Boolean {
+        if (isDestroyed) return false
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
             != PackageManager.PERMISSION_GRANTED
         ) {
@@ -480,7 +553,11 @@ class CameraService : LifecycleService() {
             return false
         }
         return try {
-            val notification = buildNotification(isPaused = _state.value.isPaused, isWaiting = !_state.value.isRunning)
+            val notification = buildNotification(
+                isPaused = _state.value.isPaused,
+                isThermal = isThermalThrottled(),
+                isWaiting = !_state.value.isRunning && !_state.value.isPaused,
+            )
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA)
             } else {
@@ -498,28 +575,16 @@ class CameraService : LifecycleService() {
     }
 
     private fun satisfyAndStopForegroundBeforeExit() {
-        val hasCameraPermission = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
-            PackageManager.PERMISSION_GRANTED
-        if (hasCameraPermission) {
-            runCatching {
-                val fallbackNotification = buildNotification(isPaused = false, isWaiting = true)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    startForeground(
-                        NOTIFICATION_ID,
-                        fallbackNotification,
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA,
-                    )
-                } else {
-                    startForeground(NOTIFICATION_ID, fallbackNotification)
-                }
-            }
-        }
         stopForegroundCompat()
         stopSelf()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
+        if (isDestroyed) {
+            stopSelfForCommand(startId)
+            return START_NOT_STICKY
+        }
 
         // Android 12–15 requires startForeground() to complete promptly on the main
         // thread whenever ContextCompat.startForegroundService() is used. Promoting
@@ -538,10 +603,13 @@ class CameraService : LifecycleService() {
                     ACTION_STOP_AND_DISABLE -> {
                         desiredTrackingEnabled = false
                         lifecycleGeneration++
-                        stopTrackingLocked(clearDesired = true, commandStartId = startId)
-                        runCatching {
-                            if (::settingsRepository.isInitialized) settingsRepository.updateGesturesEnabled(false)
-                        }.onFailure { Timber.e(it, "Could not persist gesturesEnabled=false on stop") }
+                        stopTrackingLocked(clearDesired = true, commandStartId = startId, deferStopSelf = true)
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                            runCatching {
+                                if (::settingsRepository.isInitialized) settingsRepository.updateGesturesEnabled(false)
+                            }.onFailure { Timber.e(it, "Could not persist gesturesEnabled=false on stop") }
+                        }
+                        stopSelfForCommand(startId)
                         return@launch
                     }
                     ACTION_STOP -> {
@@ -551,18 +619,22 @@ class CameraService : LifecycleService() {
                         return@launch
                     }
                     ACTION_PAUSE -> {
+                        if (isDestroyed) return@withLock
                         desiredTrackingEnabled = true
                         pauseTrackingLocked(userInitiated = true)
                     }
                     ACTION_SYSTEM_PAUSE -> {
+                        if (isDestroyed) return@withLock
                         desiredTrackingEnabled = true
                         pauseTrackingLocked(userInitiated = false)
                     }
                     ACTION_RESUME -> {
+                        if (isDestroyed) return@withLock
                         desiredTrackingEnabled = true
                         resumeTrackingLocked()
                     }
                     ACTION_START -> {
+                        if (isDestroyed) return@withLock
                         if (!desiredTrackingEnabled || _state.value.actualState == TrackingState.STOPPED) {
                             desiredTrackingEnabled = true
                             lifecycleGeneration++
@@ -588,6 +660,7 @@ class CameraService : LifecycleService() {
         // Invalidate the generation before any platform teardown. Queued analyzer
         // callbacks and late MediaPipe results can then only close their own
         // resources; they cannot publish into the next session.
+        isDestroyed = true
         acceptingFrames = false
         desiredTrackingEnabled = false
         isInForeground = false
@@ -609,6 +682,8 @@ class CameraService : LifecycleService() {
         }
         frameWatchdogJob?.cancel(); frameWatchdogJob = null
         cameraRetryJob?.cancel(); cameraRetryJob = null
+        faceRebuildJob?.cancel(); faceRebuildJob = null
+        restartJob?.cancel(); restartJob = null
         thermalRecoveryJob?.cancel(); thermalRecoveryJob = null
         stopThermalMonitoring()
         runCatching { unregisterPowerSaveReceiver() }
@@ -629,26 +704,46 @@ class CameraService : LifecycleService() {
         val executor = analysisExecutor
         analysisExecutor = null
         val destroyedInstanceId = instanceId
-        pendingTeardown = serviceScope.launch(Dispatchers.IO) {
-            if (::handTracker.isInitialized) {
-                runCatching { handTracker.close() }.onFailure { Timber.e(it, "hand tracker close on destroy failed") }
+        synchronized(teardownLock) {
+            val previousTeardown = pendingTeardown
+            val newTeardown = serviceScope.launch(Dispatchers.IO) {
+                previousTeardown?.let { prev ->
+                    if (!prev.isCompleted) {
+                        withTimeoutOrNull(TEARDOWN_WAIT_MS) { prev.join() }
+                    }
+                }
+                if (activeInstanceId == destroyedInstanceId) {
+                    if (::handTracker.isInitialized) {
+                        runCatching { handTracker.close() }.onFailure { Timber.e(it, "hand tracker close on destroy failed") }
+                    }
+                    if (::faceTracker.isInitialized) {
+                        faceTrackerMutex.withLock {
+                            runCatching { faceTracker.close() }.onFailure { Timber.e(it, "face tracker close on destroy failed") }
+                        }
+                    }
+                }
+                executor?.shutdown()
+                try {
+                    if (executor != null && !executor.awaitTermination(2, TimeUnit.SECONDS)) executor.shutdownNow()
+                } catch (_: InterruptedException) {
+                    executor?.shutdownNow()
+                }
+                // SlotPool drains only free buffers and retires busy ones; the graph
+                // closes above release any outstanding lease first.
+                frameBitmaps.drain()
+                synchronized(matrixLock) {
+                    cachedMatrix = null
+                    cachedRotationDegrees = -1
+                    cachedSrcW = -1
+                    cachedSrcH = -1
+                    cachedTargetW = -1
+                    cachedTargetH = -1
+                }
+                // Only the newest instance may publish into the shared state flow.
+                if (activeInstanceId == destroyedInstanceId) publishState(ServiceState())
+                serviceScope.cancel()
             }
-            if (::faceTracker.isInitialized) {
-                runCatching { faceTracker.close() }.onFailure { Timber.e(it, "face tracker close on destroy failed") }
-            }
-            executor?.shutdown()
-            try {
-                if (executor != null && !executor.awaitTermination(2, TimeUnit.SECONDS)) executor.shutdownNow()
-            } catch (_: InterruptedException) {
-                executor?.shutdownNow()
-            }
-            // SlotPool drains only free buffers and retires busy ones; the graph
-            // closes above release any outstanding lease first.
-            frameBitmaps.drain()
-            cachedMatrix = null
-            // Only the newest instance may publish into the shared state flow.
-            if (activeInstanceId == destroyedInstanceId) publishState(ServiceState())
-            serviceScope.cancel()
+            pendingTeardown = newTeardown
         }
         Timber.i("CameraService destroyed")
         super.onDestroy()
@@ -656,7 +751,19 @@ class CameraService : LifecycleService() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+        // Android trim constants are not globally monotonic (UI_HIDDEN=20 > RUNNING_CRITICAL=15).
+        // Never drain the active 6 MB bitmap pool just because the user switched to another app
+        // to actually use air gestures.
+        val shouldDrain = when (level) {
+            ResourceGovernor.TRIM_UI_HIDDEN,
+            ResourceGovernor.TRIM_RUNNING_MODERATE -> false
+            ResourceGovernor.TRIM_RUNNING_LOW,
+            ResourceGovernor.TRIM_RUNNING_CRITICAL,
+            ResourceGovernor.TRIM_BACKGROUND_MODERATE,
+            ResourceGovernor.TRIM_BACKGROUND_COMPLETE -> true
+            else -> resourceGovernor.classifyTrim(level) == ResourceGovernor.MemoryLevel.CRITICAL
+        }
+        if (shouldDrain && !isDestroyed) {
             Timber.w("CameraService onTrimMemory (level=%d) — draining intermediate frame pool", level)
             serviceScope.launch(Dispatchers.IO) {
                 frameBitmaps.drain()
@@ -667,7 +774,7 @@ class CameraService : LifecycleService() {
     // ------------------- start/stop/pause/resume -------------------
 
     private suspend fun startTrackingLocked() {
-        if (!desiredTrackingEnabled) return
+        if (isDestroyed || !desiredTrackingEnabled) return
         val current = _state.value.actualState
         if (current == TrackingState.RUNNING || current == TrackingState.STARTING ||
             current == TrackingState.WAITING_FOR_CAMERA || current == TrackingState.CAMERA_LOST
@@ -693,13 +800,26 @@ class CameraService : LifecycleService() {
             Timber.e("Camera permission missing; tracking remains requested but is not active")
             return
         }
-        val km = getSystemService(KEYGUARD_SERVICE) as? android.app.KeyguardManager
-        if (km?.isKeyguardLocked == true) {
+        if (thermalPaused) {
+            publishState(_state.value.copy(
+                isRunning = false,
+                isPaused = true,
+                actualState = TrackingState.PAUSED,
+                desiredTrackingEnabled = true,
+                generation = generation,
+                reason = "thermal-critical",
+            ))
+            updateNotification(isPaused = true, isThermal = true)
+            Timber.i("Thermal pause active — waiting for cooldown before starting camera")
+            return
+        }
+        if (isDeviceLockedOrAsleep()) {
             publishState(_state.value.copy(
                 actualState = TrackingState.WAITING_FOR_CAMERA,
                 reason = "device-locked",
             ))
-            Timber.i("Keyguard locked — waiting without starting the camera")
+            updateNotification(isPaused = false, isWaiting = true)
+            Timber.i("Keyguard locked or screen off — waiting without starting the camera")
             return
         }
         if (!::handTracker.isInitialized || !::settingsRepository.isInitialized) {
@@ -718,7 +838,9 @@ class CameraService : LifecycleService() {
 
         acceptingFrames = false
         awaitPreviousInstanceTeardown()
+        if (isDestroyed || !desiredTrackingEnabled || generation != lifecycleGeneration) return
         withContext(Dispatchers.Default) { handTracker.initialize() }
+        if (isDestroyed || !desiredTrackingEnabled || generation != lifecycleGeneration) return
         if (!handTracker.isInitialized()) {
             StageLog.failure(StageLog.Stage.HAND_TRACKER_INIT, STAGE_COMPONENT, "handTracker.isInitialized()=false after initialize(); session FAILED, retry scheduled")
             publishState(_state.value.copy(actualState = TrackingState.FAILED, reason = "hand-tracker-not-ready"))
@@ -737,10 +859,10 @@ class CameraService : LifecycleService() {
         }
 
         if (!attemptCameraBindLocked(generation)) {
+            if (isDestroyed || !desiredTrackingEnabled || generation != lifecycleGeneration) return
             StageLog.failure(
                 StageLog.Stage.CAMERA_INIT_BIND, STAGE_COMPONENT,
-                "bind refused: keyguardLocked=${(getSystemService(KEYGUARD_SERVICE) as? android.app.KeyguardManager)?.isKeyguardLocked} " +
-                    "interactive=${(getSystemService(POWER_SERVICE) as? android.os.PowerManager)?.isInteractive} — WAITING_FOR_CAMERA, retry scheduled",
+                "bind refused: lockedOrAsleep=${isDeviceLockedOrAsleep()} — WAITING_FOR_CAMERA, retry scheduled",
             )
             publishState(_state.value.copy(
                 isRunning = false,
@@ -756,9 +878,15 @@ class CameraService : LifecycleService() {
             return
         }
 
-        if (!desiredTrackingEnabled || generation != lifecycleGeneration) return
+        if (isDestroyed || !desiredTrackingEnabled || generation != lifecycleGeneration) return
         isCameraConflictPaused = false
         acceptingFrames = true
+        userPaused = false
+        systemPaused = false
+        _userPaused.value = false
+        lastFrameTimestampMs = 0L
+        lastProcessedFrameMs = SystemClock.elapsedRealtime()
+        consecutiveConversionFailures = 0
         publishState(_state.value.copy(
             isRunning = true,
             isPaused = false,
@@ -767,12 +895,8 @@ class CameraService : LifecycleService() {
             generation = generation,
             reason = null,
         ))
+        updateNotification(isPaused = false, isThermal = isThermalThrottled())
         StageLog.success(StageLog.Stage.CAMERA_INIT_RUNNING, STAGE_COMPONENT, "generation=$generation fps=$configuredFps eye=$eyeTrackingEnabled")
-        userPaused = false
-        systemPaused = false
-        _userPaused.value = false
-        thermalPaused = false
-        lastProcessedFrameMs = SystemClock.elapsedRealtime()
         Timber.i("Tracking reached RUNNING (generation=%d)", generation)
         PerfTelemetry.recordCameraLifecycle("started", SystemClock.elapsedRealtime())
         ensureWatchdogAndMonitoring()
@@ -784,22 +908,27 @@ class CameraService : LifecycleService() {
      * trackers, so its teardown cannot close the trackers this session initializes.
      */
     private suspend fun awaitPreviousInstanceTeardown() {
-        val teardown = pendingTeardown ?: return
+        val teardown = synchronized(teardownLock) { pendingTeardown } ?: return
         if (teardown.isCompleted) {
-            pendingTeardown = null
+            synchronized(teardownLock) {
+                if (pendingTeardown === teardown) pendingTeardown = null
+            }
             return
         }
         StageLog.success(StageLog.Stage.CAMERA_INIT_FOREGROUND, STAGE_COMPONENT, "waiting for previous instance teardown")
         withTimeoutOrNull(TEARDOWN_WAIT_MS) { teardown.join() }
-        if (pendingTeardown === teardown) pendingTeardown = null
+        synchronized(teardownLock) {
+            if (pendingTeardown === teardown && teardown.isCompleted) pendingTeardown = null
+        }
     }
 
     /** Installs all long-lived service collectors. */
     private fun installPipelineCollectors() {
         pipelineJobs.add(serviceScope.launchGuarded("camera settings", restart = true) {
             settingsRepository.userPreferences.collectGuarded("camera settings") { prefs ->
-                handTracker.setGpuAccelerationEnabled(prefs.gpuAccelerationEnabled)
-                faceTracker.setGpuAccelerationEnabled(prefs.gpuAccelerationEnabled)
+                if (isDestroyed) return@collectGuarded
+                if (::handTracker.isInitialized) handTracker.setGpuAccelerationEnabled(prefs.gpuAccelerationEnabled)
+                if (::faceTracker.isInitialized) faceTracker.setGpuAccelerationEnabled(prefs.gpuAccelerationEnabled)
                 baseConfiguredFps = when {
                     prefs.batterySaver -> minOf(15, prefs.analysisFps)
                     prefs.eyeTrackingEnabled -> minOf(EYE_MODE_FPS_CAP, prefs.analysisFps)
@@ -809,12 +938,16 @@ class CameraService : LifecycleService() {
                 eyeOnlyMode = prefs.eyeTrackingEnabled && (prefs.blinkClickEnabled || prefs.dwellEnabled)
                 if (eyeTrackingEnabled != prefs.eyeTrackingEnabled) {
                     eyeTrackingEnabled = prefs.eyeTrackingEnabled
-                    if (eyeTrackingEnabled && !faceTracker.isInitialized()) {
-                        runCatching { withContext(Dispatchers.Default) { synchronized(faceTrackerLock) { faceTracker.initialize() } } }
-                            .onFailure { Timber.e(it, "Face tracker init failed; eye mode stays off") }
-                    } else if (!eyeTrackingEnabled && faceTracker.isInitialized()) {
-                        serviceScope.launch(Dispatchers.Default) {
-                            synchronized(faceTrackerLock) { runCatching { faceTracker.close() }.onFailure { Timber.e(it, "Face tracker close failed") } }
+                    if (::faceTracker.isInitialized) {
+                        faceTrackerMutex.withLock {
+                            if (isDestroyed || !desiredTrackingEnabled) return@withLock
+                            if (eyeTrackingEnabled && !faceTracker.isInitialized()) {
+                                runCatching { withContext(Dispatchers.Default) { faceTracker.initialize() } }
+                                    .onFailure { Timber.e(it, "Face tracker init failed; eye mode stays off") }
+                            } else if (!eyeTrackingEnabled && faceTracker.isInitialized()) {
+                                runCatching { withContext(Dispatchers.Default) { faceTracker.close() } }
+                                    .onFailure { Timber.e(it, "Face tracker close failed") }
+                            }
                         }
                     }
                 }
@@ -822,12 +955,14 @@ class CameraService : LifecycleService() {
         })
         pipelineJobs.add(serviceScope.launchGuarded("hand fps", restart = true) {
             handTracker.handFrames.collectGuarded("hand fps") { frame ->
+                if (!::adaptiveFpsController.isInitialized) return@collectGuarded
                 if (frame.isDetected) adaptiveFpsController.onHandDetected(frame.timestampMs)
                 else adaptiveFpsController.onHandLost(frame.timestampMs)
             }
         })
         pipelineJobs.add(serviceScope.launchGuarded("face fps", restart = true) {
             faceTracker.gazeObservations.collectGuarded("face fps") { obs ->
+                if (!::adaptiveFpsController.isInitialized) return@collectGuarded
                 if (obs.faceDetected) adaptiveFpsController.onFaceDetected(obs.timestampMs)
                 else adaptiveFpsController.onFaceLost(obs.timestampMs)
             }
@@ -835,20 +970,19 @@ class CameraService : LifecycleService() {
     }
 
     private fun ensureWatchdogAndMonitoring() {
+        if (isDestroyed) return
         if (frameWatchdogJob?.isActive != true) startFrameWatchdog()
-        if (!::thermalMonitor.isInitialized || thermalMonitoringJob?.isActive != true) startThermalMonitoring()
+        if (::thermalMonitor.isInitialized && thermalMonitoringJob?.isActive != true) startThermalMonitoring()
     }
 
     private suspend fun attemptCameraBindLocked(generation: Long): Boolean {
-        if (!desiredTrackingEnabled || generation != lifecycleGeneration) return false
+        if (isDestroyed || !desiredTrackingEnabled || generation != lifecycleGeneration) return false
         // Fix (verified R1): defense in depth — no bind while locked/asleep,
         // regardless of which recovery path requests it.
-        val km = getSystemService(KEYGUARD_SERVICE) as? android.app.KeyguardManager
-        val pm = getSystemService(POWER_SERVICE) as? android.os.PowerManager
-        if (km?.isKeyguardLocked == true || pm?.isInteractive == false) return false
+        if (isDeviceLockedOrAsleep()) return false
         bindInProgress = true
         return try {
-            val ok = bindAnalysisUseCase()
+            val ok = bindAnalysisUseCase(generation)
             if (ok) PerfTelemetry.recordCameraLifecycle("bound", SystemClock.elapsedRealtime())
             ok
         } finally {
@@ -857,11 +991,14 @@ class CameraService : LifecycleService() {
     }
 
     private fun scheduleCameraRetryLocked(generation: Long) {
-        if (!desiredTrackingEnabled || generation != lifecycleGeneration) return
+        if (isDestroyed || !desiredTrackingEnabled || generation != lifecycleGeneration) return
+        if (userPaused || systemPaused || thermalPaused) return
         if (cameraRetryJob?.isActive == true) return
         cameraRetryJob = serviceScope.launch {
             delay(CAMERA_RETRY_BASE_MS)
             lifecycleMutex.withLock {
+                if (isDestroyed || !desiredTrackingEnabled || generation != lifecycleGeneration) return@withLock
+                if (userPaused || systemPaused || thermalPaused) return@withLock
                 // Fix (verified R2): a FAILED session (e.g. tracker init failed
                 // under low RAM just after boot) used to be a permanent dead
                 // end — the scheduled retry only acted on WAITING/CAMERA_LOST/
@@ -869,17 +1006,27 @@ class CameraService : LifecycleService() {
                 // showed "waiting" forever until a manual toggle. FAILED now
                 // re-enters the full (re)start path, which re-initializes the
                 // trackers before binding the camera.
-                if (desiredTrackingEnabled && generation == lifecycleGeneration &&
-                    _state.value.actualState == TrackingState.FAILED
-                ) {
+                if (_state.value.actualState == TrackingState.FAILED) {
                     startTrackingLocked()
-                } else if (desiredTrackingEnabled && generation == lifecycleGeneration &&
-                    _state.value.actualState in setOf(TrackingState.WAITING_FOR_CAMERA, TrackingState.CAMERA_LOST, TrackingState.STARTING)
+                } else if (_state.value.actualState in setOf(
+                        TrackingState.WAITING_FOR_CAMERA,
+                        TrackingState.CAMERA_LOST,
+                        TrackingState.STARTING,
+                    )
                 ) {
+                    if (isDeviceLockedOrAsleep()) {
+                        cameraRetryJob = null
+                        scheduleCameraRetryLocked(generation)
+                        return@withLock
+                    }
                     attemptCameraBindLocked(generation)
+                    if (isDestroyed || !desiredTrackingEnabled || generation != lifecycleGeneration) return@withLock
                     if (cameraBound) {
                         isCameraConflictPaused = false
                         acceptingFrames = true
+                        lastFrameTimestampMs = 0L
+                        lastProcessedFrameMs = SystemClock.elapsedRealtime()
+                        consecutiveConversionFailures = 0
                         publishState(_state.value.copy(
                             isRunning = true,
                             isPaused = false,
@@ -888,6 +1035,7 @@ class CameraService : LifecycleService() {
                             generation = generation,
                             reason = null,
                         ))
+                        updateNotification(isPaused = false, isThermal = isThermalThrottled())
                     } else {
                         publishState(_state.value.copy(actualState = TrackingState.WAITING_FOR_CAMERA, reason = "camera-unavailable"))
                         cameraRetryJob = null
@@ -905,7 +1053,8 @@ class CameraService : LifecycleService() {
      * the camera comes back exactly the way a cold start does - including the analyzer, which
      * is what a resumed session was missing when the binding code lived only in the start path.
      */
-    private suspend fun bindAnalysisUseCase(): Boolean {
+    private suspend fun bindAnalysisUseCase(expectedGeneration: Long): Boolean {
+        if (isDestroyed || !desiredTrackingEnabled || expectedGeneration != lifecycleGeneration) return false
         val executor = analysisExecutor
         if (executor == null) {
             Timber.e("Analysis executor is gone; cannot bind the camera")
@@ -925,8 +1074,18 @@ class CameraService : LifecycleService() {
                         ProcessCameraProvider.getInstance(this@CameraService).get()
                     } ?: throw java.io.IOException("CameraProvider unavailable after 5s")
                 }
+            if (isDestroyed || !desiredTrackingEnabled || expectedGeneration != lifecycleGeneration) {
+                return false
+            }
+            if (cachedFpsRanges == null || targetFrontCameraId == null) {
+                withContext(Dispatchers.IO) { resolveFrontCameraMetadata() }
+            }
             cameraProvider = provider
+            var bound = false
             withContext(Dispatchers.Main.immediate) {
+                if (isDestroyed || !desiredTrackingEnabled || expectedGeneration != lifecycleGeneration) {
+                    return@withContext
+                }
                 val cameraSelector = CameraSelector.Builder()
                     .requireLensFacing(CameraSelector.LENS_FACING_FRONT).build()
                 // Perf audit P6: RGBA_8888 analysis output lets
@@ -949,10 +1108,19 @@ class CameraService : LifecycleService() {
                     provider.bindToLifecycle(this@CameraService, cameraSelector, fallback)
                     imageAnalysis = fallback
                 }
+                if (isDestroyed || !desiredTrackingEnabled || expectedGeneration != lifecycleGeneration) {
+                    runCatching { imageAnalysis?.clearAnalyzer() }
+                    runCatching { provider.unbindAll() }
+                    imageAnalysis = null
+                    cameraBound = false
+                    stopOrientationListener()
+                    return@withContext
+                }
                 cameraBound = true
                 startOrientationListener()
+                bound = true
             }
-            true
+            bound
         } catch (e: Exception) {
             cameraBound = false
             acceptingFrames = false
@@ -992,20 +1160,14 @@ class CameraService : LifecycleService() {
     @androidx.annotation.OptIn(androidx.camera.camera2.interop.ExperimentalCamera2Interop::class)
     private fun applySupportedFpsRange(builder: ImageAnalysis.Builder, desiredFps: Int) {
         runCatching {
-            val camManager = getSystemService(Context.CAMERA_SERVICE) as? android.hardware.camera2.CameraManager
-                ?: return
-            val frontCamId = camManager.cameraIdList.firstOrNull { id ->
-                val chars = camManager.getCameraCharacteristics(id)
-                chars.get(android.hardware.camera2.CameraCharacteristics.LENS_FACING) ==
-                    android.hardware.camera2.CameraCharacteristics.LENS_FACING_FRONT
-            } ?: return
-            val chars = camManager.getCameraCharacteristics(frontCamId)
-            val ranges = chars.get(
-                android.hardware.camera2.CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES,
-            ) ?: return
+            val ranges = cachedFpsRanges ?: return
+            val targetMax = desiredFps.coerceAtLeast(15)
             val selected = ranges
-                .filter { it.upper <= desiredFps.coerceAtLeast(30) }
+                .filter { it.upper <= targetMax }
                 .maxWithOrNull(compareBy<android.util.Range<Int>> { it.upper }.thenBy { it.lower })
+                ?: ranges
+                    .filter { it.upper >= targetMax }
+                    .minWithOrNull(compareBy<android.util.Range<Int>> { it.upper }.thenByDescending { it.lower })
                 ?: ranges.maxByOrNull { it.upper }
                 ?: return
             androidx.camera.camera2.interop.Camera2Interop.Extender(builder).setCaptureRequestOption(
@@ -1018,9 +1180,14 @@ class CameraService : LifecycleService() {
         }
     }
 
-    private suspend fun stopTrackingLocked(clearDesired: Boolean = false, commandStartId: Int? = null) {
+    private suspend fun stopTrackingLocked(
+        clearDesired: Boolean = false,
+        commandStartId: Int? = null,
+        deferStopSelf: Boolean = false,
+    ) {
+        val jobsEmpty = synchronized(jobsLock) { pipelineJobs.isEmpty() }
         val wasStopped = _state.value.actualState == TrackingState.STOPPED &&
-            !cameraBound && pipelineJobs.isEmpty()
+            !cameraBound && jobsEmpty
         if (wasStopped) {
             publishState(_state.value.copy(
                 isRunning = false,
@@ -1030,15 +1197,17 @@ class CameraService : LifecycleService() {
                 generation = lifecycleGeneration,
             ))
             stopForegroundCompat()
-            stopSelfForCommand(commandStartId)
+            if (!deferStopSelf) stopSelfForCommand(commandStartId)
             return
         }
 
         acceptingFrames = false
         cameraRetryJob?.cancel(); cameraRetryJob = null
+        faceRebuildJob?.cancel(); faceRebuildJob = null
         restartJob?.cancel(); restartJob = null
         frameWatchdogJob?.cancel(); frameWatchdogJob = null
         thermalRecoveryJob?.cancel(); thermalRecoveryJob = null
+        isCameraConflictPaused = false
         publishState(_state.value.copy(
             isRunning = false,
             isPaused = false,
@@ -1071,14 +1240,39 @@ class CameraService : LifecycleService() {
         // retiring pixel leases; otherwise a debug handoff or a rapid
         // start→stop→start can leave the old callback holding a bitmap.
         withContext(Dispatchers.Default) {
-            runCatching { handTracker.close() }.onFailure { Timber.e(it, "hand tracker close failed") }
-            runCatching { faceTracker.close() }.onFailure { Timber.e(it, "face tracker close failed") }
+            if (::handTracker.isInitialized) {
+                runCatching { handTracker.close() }.onFailure { Timber.e(it, "hand tracker close failed") }
+            }
+            if (::faceTracker.isInitialized) {
+                faceTrackerMutex.withLock {
+                    runCatching { faceTracker.close() }.onFailure { Timber.e(it, "face tracker close failed") }
+                }
+            }
         }
         // Busy buffers are retired, not recycled. Tracker.close() above releases
         // any outstanding leases; a late callback can only release a retired slot.
         frameBitmaps.drain()
-        adaptiveFpsController.reset()
+        synchronized(matrixLock) {
+            cachedMatrix = null
+            cachedRotationDegrees = -1
+            cachedSrcW = -1
+            cachedSrcH = -1
+            cachedTargetW = -1
+            cachedTargetH = -1
+        }
+        if (::adaptiveFpsController.isInitialized) adaptiveFpsController.reset()
+        deadTrackerTicks = 0
+        nextTrackerRetryTick = TRACKER_RETRY_TICKS
+        eyeDeadTicks = 0
+        nextEyeRetryTick = TRACKER_RETRY_TICKS
+        consecutiveConversionFailures = 0
         desiredTrackingEnabled = if (clearDesired) false else desiredTrackingEnabled
+        userPaused = false
+        systemPaused = false
+        _userPaused.value = false
+        thermalPaused = false
+        thermalFpsCap = null
+        postRecoveryFps = 0
         publishState(ServiceState(
             isRunning = false,
             isPaused = false,
@@ -1086,14 +1280,9 @@ class CameraService : LifecycleService() {
             desiredTrackingEnabled = desiredTrackingEnabled,
             generation = lifecycleGeneration,
         ))
-        userPaused = false
-        systemPaused = false
-        _userPaused.value = false
-        thermalPaused = false
-        postRecoveryFps = 0
         PerfTelemetry.recordCameraLifecycle("stopped", SystemClock.elapsedRealtime())
         stopForegroundCompat()
-        stopSelfForCommand(commandStartId)
+        if (!deferStopSelf) stopSelfForCommand(commandStartId)
         Timber.i("Tracking stopped (desired=%s)", desiredTrackingEnabled)
     }
 
@@ -1119,16 +1308,24 @@ class CameraService : LifecycleService() {
     }
 
     private suspend fun pauseTrackingLocked(userInitiated: Boolean = true) {
-        if (_state.value.actualState != TrackingState.RUNNING) return
+        if (_state.value.actualState !in setOf(
+                TrackingState.RUNNING,
+                TrackingState.STARTING,
+                TrackingState.WAITING_FOR_CAMERA,
+                TrackingState.CAMERA_LOST,
+            )
+        ) return
         if (userInitiated) userPaused = true else systemPaused = true
-        _userPaused.value = userInitiated
+        _userPaused.value = userPaused
+        isCameraConflictPaused = false
+        cameraRetryJob?.cancel(); cameraRetryJob = null
         acceptingFrames = false
         publishState(_state.value.copy(
             isRunning = false,
             isPaused = true,
             actualState = TrackingState.PAUSING,
             desiredTrackingEnabled = true,
-            reason = if (userInitiated) "user-paused" else "screen-off",
+            reason = if (userInitiated) "user-paused" else if (thermalPaused) "thermal-critical" else "screen-off",
         ))
         withContext(Dispatchers.Main.immediate) {
             imageAnalysis?.clearAnalyzer()
@@ -1147,8 +1344,8 @@ class CameraService : LifecycleService() {
             actualState = TrackingState.PAUSED,
             desiredTrackingEnabled = true,
         ))
-        updateNotification(isPaused = true)
-        Timber.i(if (userInitiated) "Tracking paused by user (sticky)" else "Tracking paused by system (screen off)")
+        updateNotification(isPaused = true, isThermal = thermalPaused || isThermalThrottled())
+        Timber.i(if (userInitiated) "Tracking paused by user (sticky)" else "Tracking paused by system")
         PerfTelemetry.recordCameraLifecycle(
             if (userInitiated) "paused-user" else "paused-system",
             SystemClock.elapsedRealtime(),
@@ -1156,7 +1353,7 @@ class CameraService : LifecycleService() {
     }
 
     private suspend fun resumeTrackingLocked() {
-        if (!desiredTrackingEnabled) return
+        if (isDestroyed || !desiredTrackingEnabled) return
         if (_state.value.actualState == TrackingState.RUNNING) return
         if (_state.value.actualState == TrackingState.STOPPED || _state.value.actualState == TrackingState.FAILED) {
             lifecycleGeneration++
@@ -1176,9 +1373,9 @@ class CameraService : LifecycleService() {
             updateNotification(isPaused = true, isThermal = true)
             return
         }
-        val km = getSystemService(KEYGUARD_SERVICE) as? android.app.KeyguardManager
-        if (km?.isKeyguardLocked == true) {
+        if (isDeviceLockedOrAsleep()) {
             publishState(_state.value.copy(actualState = TrackingState.PAUSED, reason = "device-locked"))
+            updateNotification(isPaused = true, isThermal = isThermalThrottled())
             return
         }
         val generation = ++lifecycleGeneration
@@ -1192,7 +1389,9 @@ class CameraService : LifecycleService() {
         ))
         lastFrameTimestampMs = 0L
         lastProcessedFrameMs = SystemClock.elapsedRealtime()
+        consecutiveConversionFailures = 0
         if (!attemptCameraBindLocked(generation)) {
+            if (isDestroyed || !desiredTrackingEnabled || generation != lifecycleGeneration) return
             publishState(_state.value.copy(
                 isRunning = false,
                 isPaused = false,
@@ -1204,8 +1403,12 @@ class CameraService : LifecycleService() {
             updateNotification(isPaused = false, isWaiting = true)
             return
         }
+        if (isDestroyed || !desiredTrackingEnabled || generation != lifecycleGeneration) return
         isCameraConflictPaused = false
         acceptingFrames = true
+        lastFrameTimestampMs = 0L
+        lastProcessedFrameMs = SystemClock.elapsedRealtime()
+        consecutiveConversionFailures = 0
         publishState(_state.value.copy(
             isRunning = true,
             isPaused = false,
@@ -1214,7 +1417,7 @@ class CameraService : LifecycleService() {
             desiredTrackingEnabled = true,
             reason = null,
         ))
-        updateNotification(isPaused = false)
+        updateNotification(isPaused = false, isThermal = isThermalThrottled())
         Timber.i("Tracking resumed (generation=%d)", generation)
         PerfTelemetry.recordCameraLifecycle("resumed", SystemClock.elapsedRealtime())
     }
@@ -1225,9 +1428,10 @@ class CameraService : LifecycleService() {
         val startMs = SystemClock.elapsedRealtime()
         var leased: Bitmap? = null
         var handedOff = false
+        var releaseOnFailure = false
         try {
             val state = _state.value
-            if (!acceptingFrames || state.actualState != TrackingState.RUNNING ||
+            if (isDestroyed || !acceptingFrames || state.actualState != TrackingState.RUNNING ||
                 state.generation != lifecycleGeneration || state.isPaused
             ) return
             val intervalMs = adaptiveFpsController.analysisIntervalMs
@@ -1249,12 +1453,15 @@ class CameraService : LifecycleService() {
                 val nextDeadline = lastFrameTimestampMs + intervalMs
                 if (startMs - nextDeadline > intervalMs) startMs else nextDeadline
             }
-            lastProcessedFrameMs = startMs
 
             val rotation = imageProxy.imageInfo.rotationDegrees
             val swapped = rotation == 90 || rotation == 270
             val targetW = if (swapped) imageProxy.height else imageProxy.width
             val targetH = if (swapped) imageProxy.width else imageProxy.height
+            if (targetW <= 0 || targetH <= 0) {
+                PerfTelemetry.recordFrameDroppedConversion()
+                return
+            }
             if (targetW != conversionTargetWidth || targetH != conversionTargetHeight) {
                 conversionTargetWidth = targetW
                 conversionTargetHeight = targetH
@@ -1273,9 +1480,16 @@ class CameraService : LifecycleService() {
             val mpImage = convertIntoLeasedBitmap(bitmap, imageProxy)
             PerfTelemetry.recordImageConversion(SystemClock.elapsedRealtime() - conversionStart)
             if (mpImage == null) {
+                releaseOnFailure = !bitmap.isRecycled
+                val failures = ++consecutiveConversionFailures
+                if (failures == 1 || failures % 30 == 0) {
+                    Timber.w("Frame conversion failed (%d consecutive); watchdog will recover if persistent", failures)
+                }
                 PerfTelemetry.recordFrameDroppedConversion()
                 return
             }
+            consecutiveConversionFailures = 0
+            lastProcessedFrameMs = startMs
 
             val frameId = nextFrameId.incrementAndGet()
             val generation = lifecycleGeneration
@@ -1292,6 +1506,11 @@ class CameraService : LifecycleService() {
             }
             val effectiveEyeWanted = eyeChannelWanted && faceMpImage != null
             val effectiveConsumers = (if (handChannelWanted) 1 else 0) + (if (effectiveEyeWanted) 1 else 0)
+            if (effectiveConsumers <= 0) {
+                runCatching { mpImage.close() }
+                releaseOnFailure = !bitmap.isRecycled
+                return
+            }
             val ownership = com.aircontrol.tracking.FrameOwnership(
                 frameId = frameId,
                 generation = generation,
@@ -1342,7 +1561,11 @@ class CameraService : LifecycleService() {
             Timber.e(e, "processImageFrame error")
             PerfTelemetry.recordPipelineException("frame-analyzer", e::class.java.simpleName)
         } finally {
-            leased?.let { if (!handedOff) frameBitmaps.discard(it) }
+            leased?.let {
+                if (!handedOff) {
+                    if (releaseOnFailure) frameBitmaps.release(it) else frameBitmaps.discard(it)
+                }
+            }
             runCatching { imageProxy.close() }
             PerfTelemetry.recordAnalyzerDuration(SystemClock.elapsedRealtime() - startMs)
         }
@@ -1354,11 +1577,13 @@ class CameraService : LifecycleService() {
      */
     private fun convertIntoLeasedBitmap(targetBitmap: Bitmap, imageProxy: ImageProxy): MPImage? {
         return try {
-            // Perf audit P6: with RGBA_8888 output (the default bind path) toBitmap() WRAPS the
-            // frame's existing buffer, so there is nothing to allocate here and nothing to
-            // recycle: recycling a wrapper would free storage CameraX still owns.
+            // Perf audit P6: with RGBA_8888 output (the default bind path) toBitmap() wraps/copies
+            // depending on CameraX buffer alignment; never recycle the returned bitmap because
+            // CameraX may own its backing storage.
             val sourceBitmap = imageProxy.toBitmap()
             val rotationDegrees = imageProxy.imageInfo.rotationDegrees
+            val srcW = sourceBitmap.width
+            val srcH = sourceBitmap.height
             val targetW = conversionTargetWidth
             val targetH = conversionTargetHeight
             if (targetBitmap.width != targetW || targetBitmap.height != targetH) {
@@ -1367,27 +1592,44 @@ class CameraService : LifecycleService() {
                 return null
             }
 
-            if (cachedRotationDegrees != rotationDegrees || cachedMatrix == null) {
-                val m = android.graphics.Matrix()
-                when (rotationDegrees) {
-                    90 -> { m.postRotate(90f); m.postTranslate(sourceBitmap.height.toFloat(), 0f) }
-                    180 -> { m.postRotate(180f); m.postTranslate(sourceBitmap.width.toFloat(), sourceBitmap.height.toFloat()) }
-                    270 -> { m.postRotate(270f); m.postTranslate(0f, sourceBitmap.width.toFloat()) }
+            val matrix = synchronized(matrixLock) {
+                val existing = cachedMatrix
+                if (existing != null &&
+                    cachedRotationDegrees == rotationDegrees &&
+                    cachedSrcW == srcW &&
+                    cachedSrcH == srcH &&
+                    cachedTargetW == targetW &&
+                    cachedTargetH == targetH
+                ) {
+                    existing
+                } else {
+                    android.graphics.Matrix().also { m ->
+                        when (rotationDegrees) {
+                            90 -> { m.postRotate(90f); m.postTranslate(srcH.toFloat(), 0f) }
+                            180 -> { m.postRotate(180f); m.postTranslate(srcW.toFloat(), srcH.toFloat()) }
+                            270 -> { m.postRotate(270f); m.postTranslate(0f, srcW.toFloat()) }
+                        }
+                        // The ONE mirror decision for the analysis stream; shared with the
+                        // gaze pipeline through GazeCoordinateContract so the flag the
+                        // tracker reports can never drift from the flip actually applied.
+                        if (com.aircontrol.tracking.GazeCoordinateContract.ANALYSIS_MIRRORED_HORIZONTALLY) {
+                            m.postScale(-1f, 1f, targetW / 2f, targetH / 2f)
+                        }
+                        cachedMatrix = m
+                        cachedRotationDegrees = rotationDegrees
+                        cachedSrcW = srcW
+                        cachedSrcH = srcH
+                        cachedTargetW = targetW
+                        cachedTargetH = targetH
+                    }
                 }
-                // The ONE mirror decision for the analysis stream; shared with the
-                // gaze pipeline through GazeCoordinateContract so the flag the
-                // tracker reports can never drift from the flip actually applied.
-                if (com.aircontrol.tracking.GazeCoordinateContract.ANALYSIS_MIRRORED_HORIZONTALLY) {
-                    m.postScale(-1f, 1f, targetW / 2f, targetH / 2f)
-                }
-                cachedMatrix = m; cachedRotationDegrees = rotationDegrees
             }
             val canvas = reusableBitmapCanvases.getOrPut(targetBitmap) {
                 android.graphics.Canvas(targetBitmap)
             }
             // Opaque full-frame camera bitmap overwrites every pixel of targetBitmap;
             // skipping PorterDuff.CLEAR saves a full 640x480 memory fill per frame.
-            canvas.drawBitmap(sourceBitmap, checkNotNull(cachedMatrix), bitmapPaint)
+            canvas.drawBitmap(sourceBitmap, matrix, bitmapPaint)
             BitmapImageBuilder(targetBitmap).build()
         } catch (e: Exception) {
             Timber.e(e, "Frame conversion failed")
@@ -1427,10 +1669,10 @@ class CameraService : LifecycleService() {
         val pauseResumeAction = if (isPaused) {
             NotificationCompat.Action(null, getString(R.string.notification_action_resume),
                 createCommandPendingIntent(COMMAND_RESUME))
-        } else if (!isPaused) {
+        } else {
             NotificationCompat.Action(null, getString(R.string.notification_action_pause),
                 createCommandPendingIntent(COMMAND_PAUSE))
-        } else null
+        }
 
         val stopAction = NotificationCompat.Action(null, getString(R.string.notification_action_stop),
             createCommandPendingIntent(COMMAND_STOP))
@@ -1448,7 +1690,7 @@ class CameraService : LifecycleService() {
             .setSmallIcon(R.drawable.ic_tracking_notification)
             .setContentIntent(contentIntent)
             .setOngoing(true).setSilent(true)
-            .apply { pauseResumeAction?.let { addAction(it) } }
+            .addAction(pauseResumeAction)
             .addAction(stopAction)
             .build()
     }
@@ -1458,10 +1700,22 @@ class CameraService : LifecycleService() {
         isThermal: Boolean = false,
         isWaiting: Boolean = false,
     ) {
+        if (isDestroyed) return
         runCatching {
             getSystemService(NotificationManager::class.java)
                 ?.notify(NOTIFICATION_ID, buildNotification(isPaused, isThermal, isWaiting))
         }
+    }
+
+    private fun updateThermalNotification(isThermal: Boolean) {
+        val state = _state.value
+        val paused = userPaused || systemPaused || thermalPaused || state.isPaused
+        val waiting = !paused && !state.isRunning && state.actualState in setOf(
+            TrackingState.WAITING_FOR_CAMERA,
+            TrackingState.CAMERA_LOST,
+            TrackingState.STARTING,
+        )
+        updateNotification(isPaused = paused, isThermal = isThermal, isWaiting = waiting)
     }
 
     private fun createCommandPendingIntent(command: Int): PendingIntent {
@@ -1482,8 +1736,9 @@ class CameraService : LifecycleService() {
     private fun startFrameWatchdog() {
         frameWatchdogJob?.cancel()
         frameWatchdogJob = serviceScope.launchGuarded("frame watchdog", restart = true) {
-            while (isActive) {
+            while (isActive && !isDestroyed) {
                 delay(WATCHDOG_PERIOD_MS)
+                if (isDestroyed) break
                 // Perf audit P18: one rate-limited summary per ≥30 s window,
                 // emitted from this slow loop (never from the frame path) and
                 // only while PerfTelemetry.enableLogging (debug builds).
@@ -1513,8 +1768,9 @@ class CameraService : LifecycleService() {
                 // into a restart request. Those states are owned by the lifecycle
                 // coordinator and recover through their explicit event.
                 if (s.actualState != TrackingState.RUNNING || !s.isRunning || thermalPaused ||
-                    !desiredTrackingEnabled
+                    userPaused || systemPaused || !desiredTrackingEnabled
                 ) continue
+                if (isDeviceLockedOrAsleep()) continue
                 if (inferenceStalled) {
                     Timber.w("Inference callback exceeded its diagnostic window; rebuilding the graph")
                     restartCamera()
@@ -1550,16 +1806,21 @@ class CameraService : LifecycleService() {
                 // "Eye Tracking: ON" over a silent black box (hand cursor fine,
                 // eye cursor frozen, no error anywhere). Rebuild the face tracker
                 // on its own backoff; the camera and hand pipeline are untouched.
-                if (eyeTrackingEnabled && !faceTracker.isInitialized()) {
+                if (eyeTrackingEnabled && ::faceTracker.isInitialized && !faceTracker.isInitialized()) {
                     eyeDeadTicks++
-                    if (eyeDeadTicks >= nextEyeRetryTick) {
+                    if (eyeDeadTicks >= nextEyeRetryTick && faceRebuildJob?.isActive != true) {
                         nextEyeRetryTick = eyeDeadTicks + TRACKER_RETRY_TICKS
                         Timber.w("Face tracker dead while eye tracking enabled (tick %d) — rebuilding it", eyeDeadTicks)
-                        serviceScope.launch {
-                            withContext(Dispatchers.Default) {
-                                runCatching { faceTracker.close() }
-                                runCatching { faceTracker.initialize() }
-                                    .onFailure { StageLog.failure(StageLog.Stage.FACE_TRACKER_INIT, STAGE_COMPONENT, "rebuild of dead face tracker", it) }
+                        faceRebuildJob = serviceScope.launch {
+                            faceTrackerMutex.withLock {
+                                if (isDestroyed || !desiredTrackingEnabled || !eyeTrackingEnabled || faceTracker.isInitialized()) {
+                                    return@withLock
+                                }
+                                withContext(Dispatchers.Default) {
+                                    runCatching { faceTracker.close() }
+                                    runCatching { faceTracker.initialize() }
+                                        .onFailure { StageLog.failure(StageLog.Stage.FACE_TRACKER_INIT, STAGE_COMPONENT, "rebuild of dead face tracker", it) }
+                                }
                             }
                         }
                     }
@@ -1572,8 +1833,6 @@ class CameraService : LifecycleService() {
                     deadTrackerTicks = 0
                     nextTrackerRetryTick = TRACKER_RETRY_TICKS
                 }
-                val km = getSystemService(KEYGUARD_SERVICE) as? android.app.KeyguardManager
-                if (km?.isKeyguardLocked == true) continue
                 val elapsed = SystemClock.elapsedRealtime() - lastProcessedFrameMs
                 // Fix (verified R6): 3 s stall threshold to match the faster
                 // watchdog period — genuine wedges recover in ~6-8 s now.
@@ -1587,7 +1846,10 @@ class CameraService : LifecycleService() {
 
     private suspend fun restartCamera() {
         lifecycleMutex.withLock {
-            if (!desiredTrackingEnabled || _state.value.actualState != TrackingState.RUNNING || bindInProgress) return@withLock
+            if (isDestroyed || !desiredTrackingEnabled || userPaused || systemPaused || thermalPaused ||
+                _state.value.actualState != TrackingState.RUNNING || bindInProgress
+            ) return@withLock
+            if (isDeviceLockedOrAsleep()) return@withLock
             val generation = ++lifecycleGeneration
             Timber.w("Watchdog detected a genuine RUNNING stall; rebuilding generation=%d", generation)
             PerfTelemetry.recordWatchdogAction("rebuild-camera", SystemClock.elapsedRealtime())
@@ -1611,16 +1873,33 @@ class CameraService : LifecycleService() {
             // proves that no old callback can still read the old frame.
             withContext(Dispatchers.Default) {
                 runCatching { handTracker.close() }
-                if (eyeTrackingEnabled) runCatching { faceTracker.close() }
-                runCatching { handTracker.initialize() }
-                    .onFailure { StageLog.failure(StageLog.Stage.HAND_TRACKER_INIT, STAGE_COMPONENT, "rebuild after stall", it) }
-                if (eyeTrackingEnabled) runCatching { faceTracker.initialize() }
-                    .onFailure { StageLog.failure(StageLog.Stage.FACE_TRACKER_INIT, STAGE_COMPONENT, "rebuild after stall", it) }
+                if (::faceTracker.isInitialized && eyeTrackingEnabled) {
+                    faceTrackerMutex.withLock {
+                        runCatching { faceTracker.close() }
+                    }
+                }
+                if (!isDestroyed && desiredTrackingEnabled && generation == lifecycleGeneration) {
+                    runCatching { handTracker.initialize() }
+                        .onFailure { StageLog.failure(StageLog.Stage.HAND_TRACKER_INIT, STAGE_COMPONENT, "rebuild after stall", it) }
+                }
+                if (::faceTracker.isInitialized && eyeTrackingEnabled && !isDestroyed && desiredTrackingEnabled && generation == lifecycleGeneration) {
+                    faceTrackerMutex.withLock {
+                        if (eyeTrackingEnabled && !isDestroyed && desiredTrackingEnabled && generation == lifecycleGeneration) {
+                            runCatching { faceTracker.initialize() }
+                                .onFailure { StageLog.failure(StageLog.Stage.FACE_TRACKER_INIT, STAGE_COMPONENT, "rebuild after stall", it) }
+                        }
+                    }
+                }
             }
+            if (isDestroyed || !desiredTrackingEnabled || generation != lifecycleGeneration) return@withLock
             frameBitmaps.drain()
             if (handTracker.isInitialized() && attemptCameraBindLocked(generation)) {
+                if (isDestroyed || !desiredTrackingEnabled || generation != lifecycleGeneration) return@withLock
                 isCameraConflictPaused = false
                 acceptingFrames = true
+                lastFrameTimestampMs = 0L
+                lastProcessedFrameMs = SystemClock.elapsedRealtime()
+                consecutiveConversionFailures = 0
                 publishState(_state.value.copy(
                     isRunning = true,
                     isPaused = false,
@@ -1629,8 +1908,10 @@ class CameraService : LifecycleService() {
                     desiredTrackingEnabled = true,
                     reason = null,
                 ))
+                updateNotification(isPaused = false, isThermal = isThermalThrottled())
                 PerfTelemetry.recordCameraLifecycle("recovered", SystemClock.elapsedRealtime())
             } else {
+                if (isDestroyed || !desiredTrackingEnabled || generation != lifecycleGeneration) return@withLock
                 publishState(_state.value.copy(
                     isRunning = false,
                     actualState = TrackingState.WAITING_FOR_CAMERA,
@@ -1638,6 +1919,7 @@ class CameraService : LifecycleService() {
                     desiredTrackingEnabled = true,
                     reason = "camera-unavailable-after-stall",
                 ))
+                updateNotification(isPaused = false, isWaiting = true)
                 scheduleCameraRetryLocked(generation)
             }
         }
@@ -1660,14 +1942,16 @@ class CameraService : LifecycleService() {
         val governor = thermalGovernor
         thermalMonitoringJob = serviceScope.launchGuarded("thermal", restart = true) {
             thermalMonitor.thermalSamples.collectGuarded("thermal") { raw ->
+                if (isDestroyed) return@collectGuarded
                 val previous = governor.current()
-                val effective = governor.onSample(raw, System.currentTimeMillis())
+                val nowMs = SystemClock.elapsedRealtime()
+                val effective = governor.onSample(raw, nowMs)
                 if (effective != null) {
                     Timber.i("Effective thermal status applied: %s → %s", previous, effective)
                     PerfTelemetry.recordThermalTransition(
                         from = previous.name,
                         to = effective.name,
-                        nowMs = SystemClock.elapsedRealtime(),
+                        nowMs = nowMs,
                     )
                     applyThermalThrottling(effective)
                 }
@@ -1693,9 +1977,10 @@ class CameraService : LifecycleService() {
      * elsewhere by design — see ResourceGovernor.
      */
     private fun registerPowerSaveReceiver() {
-        if (powerSaveReceiver != null) return
+        if (powerSaveReceiver != null || isDestroyed) return
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
+                if (isDestroyed) return
                 val pm = getSystemService(POWER_SERVICE) as? PowerManager
                 val active = pm?.isPowerSaveMode == true
                 PerfTelemetry.recordPowerSaveChanged(active, SystemClock.elapsedRealtime())
@@ -1705,8 +1990,16 @@ class CameraService : LifecycleService() {
         }
         powerSaveReceiver = receiver
         runCatching {
-            registerReceiver(receiver, IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED))
-        }.onFailure { Timber.e(it, "Could not register the power-save receiver") }
+            ContextCompat.registerReceiver(
+                this,
+                receiver,
+                IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+        }.onFailure {
+            powerSaveReceiver = null
+            Timber.e(it, "Could not register the power-save receiver")
+        }
     }
 
     private fun unregisterPowerSaveReceiver() {
@@ -1715,81 +2008,109 @@ class CameraService : LifecycleService() {
         runCatching { unregisterReceiver(receiver) }
     }
 
-    /** Effective configured FPS = mode base rate × OS power-save cap. */
+    /** Effective configured FPS = mode base rate × OS power-save cap × active thermal cap. */
     private fun applyConfiguredFps() {
         val pm = getSystemService(POWER_SERVICE) as? PowerManager
-        val capped = minOf(
+        val powerCapped = minOf(
             baseConfiguredFps,
             resourceGovernor.fpsCapFor(isPowerSaveMode = pm?.isPowerSaveMode == true),
         )
-        configuredFps = capped
-        PerfTelemetry.recordConfiguredFps(capped)
-        adaptiveFpsController.updateConfiguredFps(capped)
+        configuredFps = powerCapped
+        val effective = listOfNotNull(
+            powerCapped,
+            thermalFpsCap,
+            postRecoveryFps.takeIf { it > 0 },
+        ).minOrNull() ?: powerCapped
+        if (::adaptiveFpsController.isInitialized) {
+            adaptiveFpsController.updateConfiguredFps(effective)
+        } else {
+            PerfTelemetry.recordConfiguredFps(effective)
+        }
+    }
+
+    private fun beginThermalRecoveryIfPaused(targetCapAfterRamp: Int?) {
+        thermalPaused = false
+        if (!userPaused) {
+            serviceScope.launch { lifecycleMutex.withLock { if (!isDestroyed) resumeTrackingLocked() } }
+        }
+        postRecoveryFps = (configuredFps / 2).coerceAtLeast(SEVERE_FPS_CAP)
+        thermalFpsCap = targetCapAfterRamp
+        applyConfiguredFps()
+        updateThermalNotification(isThermal = targetCapAfterRamp != null || postRecoveryFps > 0)
+        thermalRecoveryJob?.cancel()
+        thermalRecoveryJob = serviceScope.launch {
+            delay(30_000)
+            if (isDestroyed) return@launch
+            postRecoveryFps = 0
+            applyConfiguredFps()
+            updateThermalNotification(isThermal = isThermalThrottled())
+        }
     }
 
     private fun applyThermalThrottling(status: com.aircontrol.tracking.ThermalStatus) {
         when (status) {
             com.aircontrol.tracking.ThermalStatus.NONE -> {
                 if (thermalPaused) {
-                    thermalPaused = false
-                    if (!userPaused) serviceScope.launch { lifecycleMutex.withLock { resumeTrackingLocked() } }
-                    postRecoveryFps = (configuredFps / 2).coerceAtLeast(5)
-                    adaptiveFpsController.updateConfiguredFps(postRecoveryFps)
-                    thermalRecoveryJob?.cancel()
-                    thermalRecoveryJob = serviceScope.launch {
-                        delay(30_000); adaptiveFpsController.updateConfiguredFps(configuredFps)
-                        postRecoveryFps = 0
-                    }
-                } else if (postRecoveryFps > 0 || isThermalThrottled()) {
+                    beginThermalRecoveryIfPaused(targetCapAfterRamp = null)
+                } else if (postRecoveryFps > 0 || thermalFpsCap != null) {
                     thermalRecoveryJob?.cancel(); thermalRecoveryJob = null
                     postRecoveryFps = 0
-                    adaptiveFpsController.updateConfiguredFps(configuredFps)
+                    thermalFpsCap = null
+                    applyConfiguredFps()
                     // Fix (audit #14): restore the normal notification text once
                     // thermal pressure is gone.
-                    updateNotification(isPaused = false)
+                    updateThermalNotification(isThermal = false)
                 }
             }
             com.aircontrol.tracking.ThermalStatus.LIGHT -> {
+                val lightCap = minOf(configuredFps, if (configuredFps >= 24) 15 else 10)
                 if (thermalPaused) {
-                    thermalPaused = false
-                    if (!userPaused) serviceScope.launch { lifecycleMutex.withLock { resumeTrackingLocked() } }
-                    postRecoveryFps = (configuredFps / 2).coerceAtLeast(5)
-                    adaptiveFpsController.updateConfiguredFps(postRecoveryFps)
-                    thermalRecoveryJob?.cancel()
-                    thermalRecoveryJob = serviceScope.launch {
-                        delay(30_000); adaptiveFpsController.updateConfiguredFps(configuredFps); postRecoveryFps = 0
-                    }
+                    beginThermalRecoveryIfPaused(targetCapAfterRamp = lightCap)
                 } else if (postRecoveryFps <= 0 && !isSevereThrottled()) {
-                    val throttledFps = (configuredFps * 2 / 3).coerceIn(8, 20)
-                    adaptiveFpsController.updateConfiguredFps(throttledFps)
+                    thermalFpsCap = lightCap
+                    applyConfiguredFps()
                     // Fix (audit #14): the user must be TOLD why the cursor
                     // suddenly feels slower, or thermal throttling reads as
                     // "tracking quality is random".
-                    updateNotification(isPaused = false, isThermal = true)
+                    updateThermalNotification(isThermal = true)
                 }
             }
             com.aircontrol.tracking.ThermalStatus.MODERATE -> {
-                if (thermalPaused) return
-                val throttledFps = (configuredFps / 2).coerceIn(5, 15)
+                if (thermalPaused) {
+                    updateThermalNotification(isThermal = true)
+                    return
+                }
+                val moderateCap = minOf(
+                    configuredFps,
+                    when {
+                        configuredFps >= 30 -> 15
+                        configuredFps >= 20 -> 10
+                        else -> SEVERE_FPS_CAP
+                    },
+                )
                 thermalRecoveryJob?.cancel(); thermalRecoveryJob = null
                 postRecoveryFps = 0
-                adaptiveFpsController.updateConfiguredFps(throttledFps)
-                updateNotification(isPaused = false, isThermal = true)
+                thermalFpsCap = moderateCap
+                applyConfiguredFps()
+                updateThermalNotification(isThermal = true)
             }
             com.aircontrol.tracking.ThermalStatus.SEVERE -> {
                 if (thermalPaused) {
-                    thermalPaused = false
-                    if (!userPaused) serviceScope.launch { lifecycleMutex.withLock { resumeTrackingLocked() } }
+                    // Stay paused while thermally severe; only recover at LIGHT/NONE.
+                    updateThermalNotification(isThermal = true)
+                    return
                 }
                 thermalRecoveryJob?.cancel(); thermalRecoveryJob = null
                 postRecoveryFps = 0
-                adaptiveFpsController.updateConfiguredFps(8)
-                updateNotification(isPaused = false, isThermal = true)
+                thermalFpsCap = SEVERE_FPS_CAP
+                applyConfiguredFps()
+                updateThermalNotification(isThermal = true)
             }
             com.aircontrol.tracking.ThermalStatus.CRITICAL -> {
                 thermalPaused = true
                 thermalRecoveryJob?.cancel(); thermalRecoveryJob = null
                 postRecoveryFps = 0
+                thermalFpsCap = SEVERE_FPS_CAP
                 if (!_state.value.isPaused) {
                     // Fix (verified critical #1): a thermal CRITICAL pause is a
                     // SYSTEM pause, never a user one. The default
@@ -1797,17 +2118,16 @@ class CameraService : LifecycleService() {
                     // device cooled down every auto-recovery path
                     // (`if (!userPaused)`) refused to resume — tracking stayed
                     // dead until the app was force-stopped.
-                    serviceScope.launch { lifecycleMutex.withLock { pauseTrackingLocked(userInitiated = false) } }
-                    updateNotification(isPaused = true, isThermal = true)
+                    serviceScope.launch { lifecycleMutex.withLock { if (!isDestroyed) pauseTrackingLocked(userInitiated = false) } }
                 }
+                updateNotification(isPaused = true, isThermal = true)
             }
         }
     }
 
     private fun isSevereThrottled(): Boolean =
-        !thermalPaused && adaptiveFpsController.currentFps.value <= 8 &&
-            adaptiveFpsController.currentFps.value < configuredFps
+        !thermalPaused && (thermalFpsCap ?: Int.MAX_VALUE) <= SEVERE_FPS_CAP
 
     private fun isThermalThrottled(): Boolean =
-        !thermalPaused && adaptiveFpsController.currentFps.value < configuredFps
+        thermalPaused || thermalFpsCap != null || postRecoveryFps > 0
 }

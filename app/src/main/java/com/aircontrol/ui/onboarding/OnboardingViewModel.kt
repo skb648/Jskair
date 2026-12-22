@@ -4,10 +4,15 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.aircontrol.data.repository.SettingsRepository
+import com.aircontrol.di.ApplicationScope
 import com.aircontrol.permissions.PermissionsManager
 import com.aircontrol.permissions.PermissionStates
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import timber.log.Timber
 import javax.inject.Inject
@@ -17,14 +22,10 @@ class OnboardingViewModel @Inject constructor(
     private val settingsRepository: SettingsRepository,
     val permissionsManager: PermissionsManager,
     private val savedStateHandle: SavedStateHandle,
+    @ApplicationScope private val applicationScope: CoroutineScope,
 ) : ViewModel() {
 
     init {
-        // Fix B-3: onboarding is a setup flow too. Accessibility is usually already
-        // enabled by the time the user is here (the permission step asks for it), so
-        // without this a stray swipe scrolled the tutorial and a pose could leave the
-        // user out of onboarding mid-setup. Pointer taps stay allowed - see
-        // ActionDispatcher.actionAllowed().
         com.aircontrol.ui.Suppression.acquire()
     }
 
@@ -38,6 +39,13 @@ class OnboardingViewModel @Inject constructor(
     }
 
     val permissionStates: StateFlow<PermissionStates> = permissionsManager.permissionStates
+    val reducedMotion: StateFlow<Boolean> = settingsRepository.userPreferences
+        .map { it.reducedMotion }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = false,
+        )
 
     private val _currentStep = savedStateHandle.getStateFlow(KEY_CURRENT_STEP, 0)
     val currentStep: StateFlow<Int> = _currentStep
@@ -45,10 +53,6 @@ class OnboardingViewModel @Inject constructor(
     fun setCurrentStep(step: Int) {
         Timber.d("Onboarding step changed to: %d", step)
         savedStateHandle[KEY_CURRENT_STEP] = step
-    }
-
-    fun requestCameraPermission() {
-        permissionsManager.requestCameraPermission()
     }
 
     fun updateCameraGranted(granted: Boolean) {
@@ -60,9 +64,13 @@ class OnboardingViewModel @Inject constructor(
     }
 
     fun completeOnboarding() {
-        viewModelScope.launch {
-            settingsRepository.updateOnboardingCompleted(true)
-            Timber.i("Onboarding completed")
+        applicationScope.launch {
+            runCatching {
+                settingsRepository.updateOnboardingCompleted(true)
+                Timber.i("Onboarding completed")
+            }.onFailure {
+                Timber.e(it, "Failed to persist onboarding completion")
+            }
         }
     }
 }

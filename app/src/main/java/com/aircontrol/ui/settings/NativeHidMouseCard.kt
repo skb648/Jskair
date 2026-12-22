@@ -8,12 +8,13 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -21,16 +22,21 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aircontrol.R
 import com.aircontrol.nativeinput.HidHostInfo
@@ -44,22 +50,41 @@ import com.aircontrol.ui.Dimens
  * anything here can never change the accessibility control behavior while the
  * switch is OFF (default).
  */
+@OptIn(ExperimentalLayoutApi::class)
 @androidx.compose.runtime.Composable
 internal fun NativeHidMouseCard(viewModel: SettingsViewModel, enabled: Boolean) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val status by viewModel.nativeHidStatus.collectAsStateWithLifecycle()
     var hosts by remember { mutableStateOf(emptyList<HidHostInfo>()) }
+
+    fun hasBtConnectPermission(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) ==
+            PackageManager.PERMISSION_GRANTED
+
+    var hasBtPermission by remember { mutableStateOf(hasBtConnectPermission()) }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasBtPermission = hasBtConnectPermission()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     // Android 12+ requires the runtime BLUETOOTH_CONNECT permission before any
     // HID registration / host listing; older versions grant it at install.
     val btPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        if (granted) viewModel.updateNativeHidMouseEnabled(true)
+        hasBtPermission = granted
+        if (granted) {
+            viewModel.updateNativeHidMouseEnabled(true)
+            hosts = viewModel.bondedHidHosts()
+        }
     }
-    val needsBtPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-        ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) !=
-        PackageManager.PERMISSION_GRANTED
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -72,7 +97,7 @@ internal fun NativeHidMouseCard(viewModel: SettingsViewModel, enabled: Boolean) 
                 .padding(Dimens.paddingMedium),
         ) {
             val hidTitle = stringResource(R.string.settings_native_hid_title)
-            Row {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = hidTitle,
                     style = MaterialTheme.typography.titleMedium,
@@ -82,7 +107,9 @@ internal fun NativeHidMouseCard(viewModel: SettingsViewModel, enabled: Boolean) 
                 Switch(
                     checked = enabled,
                     onCheckedChange = { want ->
-                        if (want && needsBtPermission) {
+                        val grantedNow = hasBtConnectPermission()
+                        hasBtPermission = grantedNow
+                        if (want && !grantedNow) {
                             btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
                         } else {
                             viewModel.updateNativeHidMouseEnabled(want)
@@ -117,9 +144,19 @@ internal fun NativeHidMouseCard(viewModel: SettingsViewModel, enabled: Boolean) 
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(modifier = Modifier.height(Dimens.spacing8))
+            val stateLabel = when (status.state) {
+                NativeHidMouseState.OFF -> stringResource(R.string.hid_state_off)
+                NativeHidMouseState.UNSUPPORTED -> stringResource(R.string.hid_state_unsupported)
+                NativeHidMouseState.AVAILABLE -> stringResource(R.string.hid_state_available)
+                NativeHidMouseState.REGISTERING -> stringResource(R.string.hid_state_registering)
+                NativeHidMouseState.REGISTERED -> stringResource(R.string.hid_state_registered)
+                NativeHidMouseState.CONNECTING -> stringResource(R.string.hid_state_connecting)
+                NativeHidMouseState.CONNECTED -> stringResource(R.string.hid_state_connected)
+                NativeHidMouseState.ERROR -> stringResource(R.string.hid_state_error)
+            }
             Text(
                 text = stringResource(R.string.settings_native_hid_state_prefix) + " " +
-                    status.state.name + (status.reason?.let { " — $it" } ?: ""),
+                    stateLabel + (status.reason?.let { " — $it" } ?: ""),
                 style = MaterialTheme.typography.bodySmall,
                 color = if (status.state == NativeHidMouseState.ERROR) {
                     MaterialTheme.colorScheme.error
@@ -135,20 +172,30 @@ internal fun NativeHidMouseCard(viewModel: SettingsViewModel, enabled: Boolean) 
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(modifier = Modifier.height(Dimens.spacing8))
-                Row {
+                FlowRow(
+                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(Dimens.spacing8),
+                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(Dimens.spacing8),
+                ) {
                     OutlinedButton(onClick = {
                         context.startActivity(
                             Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
                                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                         )
                     }) { Text(stringResource(R.string.settings_native_hid_open_bt)) }
-                    Spacer(modifier = Modifier.width(Dimens.spacing8))
-                    OutlinedButton(onClick = { hosts = viewModel.bondedHidHosts() }) {
+                    OutlinedButton(onClick = {
+                        val grantedNow = hasBtConnectPermission()
+                        hasBtPermission = grantedNow
+                        if (!grantedNow) {
+                            btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                        } else {
+                            hosts = viewModel.bondedHidHosts()
+                        }
+                    }) {
                         Text(stringResource(R.string.settings_native_hid_refresh_hosts))
                     }
                 }
                 hosts.forEach { host ->
-                    Row {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             text = host.name,
                             style = MaterialTheme.typography.bodyMedium,
@@ -159,18 +206,18 @@ internal fun NativeHidMouseCard(viewModel: SettingsViewModel, enabled: Boolean) 
                         }
                     }
                 }
-            if (status.state == NativeHidMouseState.CONNECTED) {
-                // Honest wording per the POC doc: CONNECTED only means the HID
-                // channel is up — the native cursor itself is hardware-unverified.
-                Text(
-                    text = stringResource(R.string.settings_native_hid_connected_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                OutlinedButton(onClick = { viewModel.disconnectHidHost() }) {
-                    Text(stringResource(R.string.settings_native_hid_disconnect))
+                if (status.state == NativeHidMouseState.CONNECTED) {
+                    // Honest wording per the POC doc: CONNECTED only means the HID
+                    // channel is up — the native cursor itself is hardware-unverified.
+                    Text(
+                        text = stringResource(R.string.settings_native_hid_connected_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    OutlinedButton(onClick = { viewModel.disconnectHidHost() }) {
+                        Text(stringResource(R.string.settings_native_hid_disconnect))
+                    }
                 }
-            }
             }
         }
     }

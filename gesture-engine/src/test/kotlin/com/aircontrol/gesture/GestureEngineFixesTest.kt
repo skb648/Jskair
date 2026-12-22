@@ -510,10 +510,13 @@ class GestureEngineFixesTest {
         val engine = engineWith(GestureEngineConfig(fistDisarmDurationMs = 600L))
         var ts = arm(engine)
 
-        // All four fingers curled, thumb still out: fistLike, so the disarm hold
-        // must run to completion.
-        repeat(30) {
-            engine.processFrame(hand(ts, index = false, middle = false, ring = false, pinky = false, thumbOut = true))
+        // All four fingers curled while the hand is in closing motion with thumb out:
+        // must not pause fist-disarm (unlike a deliberate still THUMB_UP volume hold).
+        repeat(30) { i ->
+            val offsetX = if (i % 2 == 0) 0f else 0.04f
+            engine.processFrame(
+                hand(ts, offsetX = offsetX, index = false, middle = false, ring = false, pinky = false, thumbOut = true),
+            )
             ts += 40L
         }
         assertEquals(
@@ -609,11 +612,15 @@ class GestureEngineFixesTest {
     // =====================================================================
 
     @Test
-    fun `random motion while armed never emits a bogus pose event`() {
+    fun `random motion while armed never emits a bogus pose event`() = runTest {
+        val events = mutableListOf<GestureEvent>()
         val engine = engineWith()
+        val job = launch { engine.gestureEvents.toList(events) }
+        runCurrent()
+
         var ts = 1000L
         val random = java.util.Random(42)
-        repeat(400) {
+        repeat(400) { i ->
             val input = hand(
                 ts,
                 offsetX = (random.nextFloat() - 0.5f) * 0.6f,
@@ -628,7 +635,23 @@ class GestureEngineFixesTest {
             )
             engine.processFrame(input)
             ts += 40L
+            if (i % 10 == 0) runCurrent()
         }
+        runCurrent()
+
+        assertTrue(
+            "all emitted cursor positions must remain finite and in [0, 1]",
+            events.filterIsInstance<GestureEvent.CursorMoved>().all {
+                it.x.isFinite() && it.y.isFinite() &&
+                    it.x in 0f..1f && it.y in 0f..1f
+            },
+        )
+        assertEquals(
+            "random per-frame flickering must not emit a debounced pose trigger",
+            0,
+            events.count { it is GestureEvent.PoseTriggered },
+        )
+        job.cancel()
     }
 
     @Test

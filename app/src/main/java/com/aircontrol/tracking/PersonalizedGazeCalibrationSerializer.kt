@@ -46,20 +46,25 @@ object PersonalizedGazeCalibrationSerializer {
             ) return CalibrationLoadResult.Invalid("incompatible model type")
             if (signature != expectedTransformSignature) return CalibrationLoadResult.Invalid("incompatible transform signature")
 
-            val means = root.getJSONArray("means").toDoubleArrayStrict()
-            val stds = root.getJSONArray("stdDevs").toDoubleArrayStrict()
-            val cx = root.getJSONArray("coefficientsX").toDoubleArrayStrict()
-            val cy = root.getJSONArray("coefficientsY").toDoubleArrayStrict()
-            if (means.size != GazeCalibrationFeatureSchema.DIMENSION || stds.size != means.size) {
-                return CalibrationLoadResult.Invalid("incompatible standardization dimensions")
+            val means = root.getJSONArray("means").toDoubleArrayStrict(GazeCalibrationFeatureSchema.DIMENSION)
+            val stds = root.getJSONArray("stdDevs").toDoubleArrayStrict(GazeCalibrationFeatureSchema.DIMENSION)
+            if (stds.any { it <= 0.0 || it > MAX_STD_DEV }) {
+                return CalibrationLoadResult.Invalid("invalid standardization stdDev")
+            }
+            if (means.any { kotlin.math.abs(it) > MAX_MEAN_ABS }) {
+                return CalibrationLoadResult.Invalid("invalid standardization mean")
             }
             val expectedCoefficientCount = PersonalizedGazeCalibrationModel.basisSize(modelType, means.size)
-            if (cx.size != cy.size || cx.size != expectedCoefficientCount) {
-                return CalibrationLoadResult.Invalid("incompatible coefficient dimensions")
+            val cx = root.getJSONArray("coefficientsX").toDoubleArrayStrict(expectedCoefficientCount)
+            val cy = root.getJSONArray("coefficientsY").toDoubleArrayStrict(expectedCoefficientCount)
+            if (cx.any { kotlin.math.abs(it) > MAX_COEFFICIENT_ABS } ||
+                cy.any { kotlin.math.abs(it) > MAX_COEFFICIENT_ABS }
+            ) {
+                return CalibrationLoadResult.Invalid("coefficient magnitude out of bounds")
             }
 
-            val width = root.optIntNullable("screenWidthPx")
-            val height = root.optIntNullable("screenHeightPx")
+            val width = root.optIntNullableStrict("screenWidthPx")
+            val height = root.optIntNullableStrict("screenHeightPx")
             if ((width == null) != (height == null) || (width != null && (width <= 0 || height!! <= 0))) {
                 return CalibrationLoadResult.Invalid("invalid stored screen dimensions")
             }
@@ -111,19 +116,41 @@ object PersonalizedGazeCalibrationSerializer {
         verticalMae = j.getDouble("verticalMae"),
         sampleCount = j.getInt("sampleCount"),
         validationSampleCount = j.getInt("validationSampleCount"),
-        meanPixelError = j.optDoubleNullable("meanPixelError"),
-        medianPixelError = j.optDoubleNullable("medianPixelError"),
-        p95PixelError = j.optDoubleNullable("p95PixelError"),
-        maxPixelError = j.optDoubleNullable("maxPixelError"),
+        meanPixelError = j.optDoubleNullableStrict("meanPixelError"),
+        medianPixelError = j.optDoubleNullableStrict("medianPixelError"),
+        p95PixelError = j.optDoubleNullableStrict("p95PixelError"),
+        maxPixelError = j.optDoubleNullableStrict("maxPixelError"),
     )
 
-    private fun JSONArray.toDoubleArrayStrict(): DoubleArray = DoubleArray(length()) { i ->
-        getDouble(i).also { require(it.isFinite()) }
+    private fun JSONArray.toDoubleArrayStrict(expectedLength: Int): DoubleArray {
+        val len = length()
+        require(len == expectedLength) { "array length $len != expected $expectedLength" }
+        return DoubleArray(len) { i ->
+            val raw = get(i)
+            require(raw is Number) { "non-numeric array element at $i" }
+            val value = raw.toDouble()
+            require(value.isFinite()) { "non-finite array element at $i" }
+            value
+        }
     }
 
-    private fun JSONObject.optDoubleNullable(key: String): Double? =
-        if (isNull(key)) null else optDouble(key).takeIf { it.isFinite() }
+    private fun JSONObject.optDoubleNullableStrict(key: String): Double? {
+        if (!has(key) || isNull(key)) return null
+        val raw = get(key)
+        require(raw is Number) { "metric '$key' must be numeric" }
+        val value = raw.toDouble()
+        require(value.isFinite()) { "metric '$key' must be finite" }
+        return value
+    }
 
-    private fun JSONObject.optIntNullable(key: String): Int? =
-        if (isNull(key)) null else getInt(key)
+    private fun JSONObject.optIntNullableStrict(key: String): Int? {
+        if (!has(key) || isNull(key)) return null
+        val raw = get(key)
+        require(raw is Number) { "field '$key' must be numeric" }
+        return getInt(key)
+    }
+
+    private const val MAX_MEAN_ABS = 1e4
+    private const val MAX_STD_DEV = 1e4
+    private const val MAX_COEFFICIENT_ABS = 1e4
 }

@@ -140,29 +140,36 @@ class AirControlApp : Application() {
         runCatching { manager.createNotificationChannel(trackingChannel) }
             .onFailure { Timber.e(it, "Failed to create tracking notification channel") }
 
-        val bootResumeChannel = NotificationChannel(
-            BOOT_RESUME_CHANNEL_ID,
-            getString(R.string.notification_channel_name),
-            NotificationManager.IMPORTANCE_DEFAULT,
-        ).apply {
-            description = getString(R.string.notification_channel_description)
-            setShowBadge(false)
-        }
-        runCatching { manager.createNotificationChannel(bootResumeChannel) }
+        runCatching { ensureBootResumeChannel(this, manager) }
             .onFailure { Timber.e(it, "Failed to create boot-resume notification channel") }
     }
 
     private class ReleaseTree : Timber.Tree() {
         override fun log(priority: Int, tag: String?, message: String, t: Throwable?) {
             if (priority < android.util.Log.WARN) return
-            android.util.Log.println(priority, tag, message)
-            if (t != null) {
-                android.util.Log.println(android.util.Log.ERROR, tag, t.stackTraceToString())
-            }
+            val safeMessage = message.replace('\n', ' ').replace('\r', ' ').take(MAX_RELEASE_LOG_LEN)
+            val suffix = if (t != null) " (${t.javaClass.simpleName})" else ""
+            android.util.Log.println(priority, tag ?: "AirControl", safeMessage + suffix)
         }
     }
 
     companion object {
         const val BOOT_RESUME_CHANNEL_ID = "aircontrol_boot_resume"
+        private const val MAX_RELEASE_LOG_LEN = 512
+
+        fun ensureBootResumeChannel(context: android.content.Context, manager: NotificationManager) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+            if (manager.getNotificationChannel(BOOT_RESUME_CHANNEL_ID) != null) return
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    BOOT_RESUME_CHANNEL_ID,
+                    context.getString(R.string.notification_channel_name),
+                    NotificationManager.IMPORTANCE_DEFAULT,
+                ).apply {
+                    description = context.getString(R.string.notification_channel_description)
+                    setShowBadge(false)
+                },
+            )
+        }
     }
 }

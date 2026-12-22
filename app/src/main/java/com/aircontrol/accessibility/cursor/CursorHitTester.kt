@@ -1,6 +1,7 @@
 package com.aircontrol.accessibility.cursor
 
 import android.graphics.Rect
+import android.os.Build
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 
@@ -8,11 +9,12 @@ import android.view.accessibility.AccessibilityWindowInfo
  * Finds the deepest accessibility node containing a screen point and returns a
  * framework-free [CursorNodeSnapshot] of it.
  *
- * Cost model (spec §7/§8/§9): called at most ~8 Hz while the cursor is MOVING,
- * never per frame and never while stationary. The walk is bounded (max
- * visits/depth, enforced by [BoundedCursorTreeWalk]) and prunes by bounds. No
- * [AccessibilityNodeInfo] is retained after the call — the snapshot is plain
- * data, so nothing can leak through this class.
+ * Cost model (spec §7/§8/§9): called at most ~28 Hz (35 ms interval) while the
+ * cursor is MOVING, never per frame and never while stationary. The walk is
+ * bounded (max visits/depth, enforced by [BoundedCursorTreeWalk]) and prunes by
+ * bounds and visibility. No [AccessibilityNodeInfo] is retained after the call —
+ * nodes obtained from the framework are recycled on API < 33 and the snapshot
+ * is plain data, so nothing can leak through this class.
  *
  * The actual traversal lives in the pure [BoundedCursorTreeWalk] operating on
  * [CursorHitNodeSource]/[CursorHitWindowSource]; this class only adapts the
@@ -42,7 +44,6 @@ object CursorHitTester {
         }
         return BoundedCursorTreeWalk.hitTest(windows = adapted, x = x, y = y)
     }
-
 }
 
 /** Reads ONLY scalar facts — no node object escapes this function. */
@@ -51,16 +52,17 @@ private fun snapshotOf(node: AccessibilityNodeInfo): CursorNodeSnapshot = Cursor
     isClickable = node.isClickable,
     isEnabled = node.isEnabled,
     isEditable = node.isEditable,
-    hasClickAction = (node.actions and AccessibilityNodeInfo.ACTION_CLICK) != 0,
+    hasClickAction = node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK },
 )
 
 /** Adapts a platform window to the pure walk's view (file-private). */
-private class WindowAdapter(window: AccessibilityWindowInfo) : CursorHitWindowSource {
+private class WindowAdapter(private val window: AccessibilityWindowInfo) : CursorHitWindowSource {
     override val isOverlayLike: Boolean =
         window.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY ||
             window.type == AccessibilityWindowInfo.TYPE_MAGNIFICATION_OVERLAY
 
-    override val root: CursorHitNodeSource? = window.root?.let { NodeAdapter(it) }
+    override val root: CursorHitNodeSource?
+        get() = window.root?.let { NodeAdapter(it) }
 }
 
 /** Adapts a platform node to the pure walk's view (never retained; file-private). */
@@ -76,8 +78,18 @@ private class NodeAdapter(private val node: AccessibilityNodeInfo) : CursorHitNo
     override val childCount: Int
         get() = node.childCount
 
+    override val isVisibleToUser: Boolean
+        get() = node.isVisibleToUser
+
     override fun childAt(index: Int): CursorHitNodeSource? =
         node.getChild(index)?.let { NodeAdapter(it) }
 
     override fun snapshot(): CursorNodeSnapshot = snapshotOf(node)
+
+    override fun close() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            @Suppress("DEPRECATION")
+            node.recycle()
+        }
+    }
 }

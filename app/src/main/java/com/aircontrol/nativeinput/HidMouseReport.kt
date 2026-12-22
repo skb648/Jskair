@@ -14,6 +14,9 @@ object HidMouseReport {
      * [HidMouseDescriptor.REPORT_SIZE] bytes.
      */
     fun writeMovement(buffer: ByteArray, dx: Int, dy: Int) {
+        require(buffer.size >= HidMouseDescriptor.REPORT_SIZE) {
+            "HID mouse report buffer too small: ${buffer.size} < ${HidMouseDescriptor.REPORT_SIZE}"
+        }
         buffer[0] = 0 // no buttons
         buffer[1] = dx.coerceIn(-127, 127).toByte()
         buffer[2] = dy.coerceIn(-127, 127).toByte()

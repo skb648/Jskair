@@ -122,8 +122,6 @@ class CursorDotView(
     private var rippleProgress = 0f
     private var rippleAlpha = 0
 
-    fun notifyMoving() = Unit
-
     fun notifyHover() {
         if (!isHoveringTarget) {
             isHoveringTarget = true
@@ -155,6 +153,7 @@ class CursorDotView(
             interpolator = DecelerateInterpolator()
             addUpdateListener {
                 pressScale = it.animatedValue as Float
+                invalidate()
             }
             start()
         }
@@ -374,7 +373,12 @@ class CursorDotView(
 
     override fun onDetachedFromWindow() {
         pressAnimator?.cancel()
+        pressAnimator = null
         rippleAnimator?.cancel()
+        rippleAnimator = null
+        pressScale = 1f
+        rippleAlpha = 0
+        rippleProgress = 0f
         super.onDetachedFromWindow()
     }
 

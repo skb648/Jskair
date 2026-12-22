@@ -47,8 +47,9 @@ class CursorControllerImpl @Inject constructor() : CursorController {
         val palmX = mcpX * 0.70f + wrist.x * 0.30f
         val palmY = mcpY * 0.70f + wrist.y * 0.30f
 
-        // Stable palm anchor with a modest index-tip contribution for natural
-        // pointing. All arithmetic stays primitive and allocation-free.
+        // Allocation-free palm anchor with a modest index-tip contribution for
+        // natural pointing (distinct from CursorAnchor.palm() used by the gesture
+        // engine's swipe/anchor math). Stays primitive and allocation-free.
         val indexTip = lm[8]
         val anchorX = (palmX * 0.80f + indexTip.x * INDEX_TIP_BLEND).takeIf(Float::isFinite)?.coerceIn(0f, 1f)
             ?: return

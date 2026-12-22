@@ -16,9 +16,12 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
@@ -70,7 +73,13 @@ class GazeCalibrationViewModel @Inject constructor(
     @ApplicationContext private val appContext: Context,
 ) : ViewModel() {
 
+    private var activePointJob: kotlinx.coroutines.Job? = null
+    private var prereqJob: kotlinx.coroutines.Job? = null
+    private var collectSessionGen = 0L
+
     override fun onCleared() {
+        activePointJob?.cancel()
+        prereqJob?.cancel()
         // Perf audit P8: belt-and-braces — if the VM dies mid-collection the
         // coroutine's finally normally runs, but never leave the tracker's
         // advanced pipeline latched on for a dead session.
@@ -81,6 +90,14 @@ class GazeCalibrationViewModel @Inject constructor(
 
     private val _uiState = MutableStateFlow(GazeCalibrationState())
     val uiState: StateFlow<GazeCalibrationState> = _uiState.asStateFlow()
+
+    val reducedMotion: StateFlow<Boolean> = settingsRepository.userPreferences
+        .map { it.reducedMotion }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = false,
+        )
 
     // Fit quality of the last successful save (for the complete screen).
     private var savedP95: Float? = null
@@ -106,8 +123,11 @@ class GazeCalibrationViewModel @Inject constructor(
 
     /** Fix C4: checks every real precondition, each with its own actionable error. */
     private fun checkPrerequisites() {
-        viewModelScope.launch {
+        prereqJob?.cancel()
+        val gen = ++collectSessionGen
+        prereqJob = viewModelScope.launch {
             val prefs = settingsRepository.userPreferences.first()
+            if (gen != collectSessionGen) return@launch
             val blockedBy = when {
                 !prefs.eyeTrackingEnabled -> GazeCalibrationError.EYE_TRACKING_DISABLED
                 !prefs.gesturesEnabled -> GazeCalibrationError.MASTER_SWITCH_OFF
@@ -127,6 +147,7 @@ class GazeCalibrationViewModel @Inject constructor(
             val firstFace = withTimeoutOrNull(FACE_WARMUP_TIMEOUT_MS) {
                 faceTracker.gazeObservations.first { it.faceDetected }
             }
+            if (gen != collectSessionGen) return@launch
             _uiState.value = _uiState.value.copy(
                 error = if (firstFace == null) GazeCalibrationError.FACE_NOT_VISIBLE else null,
                 prerequisitesChecked = true,
@@ -144,7 +165,8 @@ class GazeCalibrationViewModel @Inject constructor(
 
     /** Re-checks prerequisites (called when the user returns to the screen). */
     fun refreshEyeTracking() {
-        _uiState.value = _uiState.value.copy(prerequisitesChecked = false, error = null)
+        activePointJob?.cancel()
+        _uiState.value = _uiState.value.copy(prerequisitesChecked = false, isCollecting = false, error = null)
         checkPrerequisites()
     }
 
@@ -163,100 +185,92 @@ class GazeCalibrationViewModel @Inject constructor(
         val index = state.currentPointIndex
         // Fix (verified critical #5): a Retry recollects the current dot by
         // trimming any data already stored at/after this index first, so the
-        // fit inputs never end up misaligned (the old Retry appended a 10th
-        // gaze average to 9 screen points).
+        // fit inputs never end up misaligned.
         trimCollectedDataTo(index)
         val target = CalibrationTargets.ALL[index]
         _uiState.value = state.copy(isCollecting = true, error = null)
 
-        viewModelScope.launch {
-            // Perf audit P8: the face tracker only builds per-frame feature
-            // vectors while a calibration collection is active (or a
-            // personalized model is installed). Request them for the whole
-            // fixation + collection window; the finally clears the flag on
-            // every exit path, including cancellation.
+        activePointJob?.cancel()
+        val gen = ++collectSessionGen
+        activePointJob = viewModelScope.launch {
+            // Perf audit P8: request feature vectors for this fixation + window.
             faceTracker.setCalibrationCollecting(true)
             try {
-            // Fixate delay: let the user settle their gaze (and head) on the target.
-            delay(FIXATE_MS)
+                // Fixate delay: let the user settle their gaze (and head) on the target.
+                delay(FIXATE_MS)
+                if (gen != collectSessionGen) return@launch
 
-            val samples = ArrayList<CalibrationSample>()
-            var rawSumX = 0f
-            var rawSumY = 0f
-            var faceFrames = 0
-            // Fix (audit #33): the affine fallback used to average the raw gaze
-            // over EVERY face frame — blinks, squints, low-quality junk included
-            // — and then learned from those averages. Only qualified, eyes-open,
-            // confident frames may feed the fallback calibration.
-            var qualifiedFrames = 0
+                val samples = ArrayList<CalibrationSample>()
+                var rawSumX = 0f
+                var rawSumY = 0f
+                var faceFrames = 0
+                var qualifiedFrames = 0
 
-            var collectJob: kotlinx.coroutines.Job? = null
-            collectJob = launch {
-                faceTracker.gazeObservations.collect { obs ->
-                    if (!obs.faceDetected) return@collect
-                    faceFrames++
-                    if (obs.quality >= CALIBRATION_RAW_MIN_QUALITY && obs.ear > CALIBRATION_MIN_OPEN_EAR) {
-                        rawSumX += obs.rawX
-                        rawSumY += obs.rawY
-                        qualifiedFrames++
-                    }
-                    val vector = obs.featureVector ?: return@collect
-                    // Fix (compile): acceptOrNull avoids naming the nested
-                    // Result type from outside its file.
-                    val sample = CalibrationSample.acceptOrNull(
-                        target = target,
-                        featureVector = vector,
-                        timestampMs = obs.timestampMs,
-                        quality = obs.quality,
-                        poseValid = obs.poseValid,
-                    )
-                    if (sample != null) {
-                        samples.add(sample)
-                        // Fix (audit #30): 9 targets × 4s of continuous staring
-                        // fatigues accessibility users and inflates dropout.
-                        // Once a target has plenty of clean samples, end it
-                        // early instead of running the whole window out.
-                        if (samples.size >= TARGET_SAMPLE_GOAL) collectJob?.cancel()
+                val activeCollectJob = launch {
+                    faceTracker.gazeObservations.collect { obs ->
+                        if (!obs.faceDetected) return@collect
+                        faceFrames++
+                        if (obs.quality >= CALIBRATION_RAW_MIN_QUALITY && obs.ear > CALIBRATION_MIN_OPEN_EAR) {
+                            rawSumX += obs.rawX
+                            rawSumY += obs.rawY
+                            qualifiedFrames++
+                        }
+                        val vector = obs.featureVector ?: return@collect
+                        val sample = CalibrationSample.acceptOrNull(
+                            target = target,
+                            featureVector = vector,
+                            timestampMs = obs.timestampMs,
+                            quality = obs.quality,
+                            poseValid = obs.poseValid,
+                        )
+                        if (sample != null) {
+                            samples.add(sample)
+                            if (samples.size >= TARGET_SAMPLE_GOAL) {
+                                this@launch.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+                            }
+                        }
                     }
                 }
-            }
+                if (samples.size >= TARGET_SAMPLE_GOAL) activeCollectJob.cancel()
 
-            delay(COLLECT_WINDOW_MS)
-            collectJob?.cancel()
+                withTimeoutOrNull(COLLECT_WINDOW_MS) { activeCollectJob.join() }
+                activeCollectJob.cancel()
+                withTimeoutOrNull(500L) { activeCollectJob.join() }
+                if (gen != collectSessionGen) return@launch
 
-            if (faceFrames < MIN_FACE_FRAMES_PER_TARGET) {
-                _uiState.value = _uiState.value.copy(isCollecting = false, error = GazeCalibrationError.FACE_NOT_VISIBLE)
-                return@launch
-            }
-            if (samples.size < MIN_SAMPLES_PER_TARGET) {
-                _uiState.value = _uiState.value.copy(isCollecting = false, error = GazeCalibrationError.NOT_ENOUGH_SAMPLES)
-                return@launch
-            }
-            if (qualifiedFrames == 0) {
-                // Every frame was a blink/low-quality frame — averages would be junk.
-                _uiState.value = _uiState.value.copy(isCollecting = false, error = GazeCalibrationError.NOT_ENOUGH_SAMPLES)
-                return@launch
-            }
+                if (faceFrames < MIN_FACE_FRAMES_PER_TARGET) {
+                    _uiState.value = _uiState.value.copy(isCollecting = false, error = GazeCalibrationError.FACE_NOT_VISIBLE)
+                    return@launch
+                }
+                if (samples.size < MIN_SAMPLES_PER_TARGET) {
+                    _uiState.value = _uiState.value.copy(isCollecting = false, error = GazeCalibrationError.NOT_ENOUGH_SAMPLES)
+                    return@launch
+                }
+                if (qualifiedFrames == 0) {
+                    _uiState.value = _uiState.value.copy(isCollecting = false, error = GazeCalibrationError.NOT_ENOUGH_SAMPLES)
+                    return@launch
+                }
 
-            if (featureSamplesPerPoint.size > index) featureSamplesPerPoint[index] = ArrayList(samples)
-            else featureSamplesPerPoint.add(ArrayList(samples))
-            if (rawGazeAverages.size > index) rawGazeAverages[index] = (rawSumX / qualifiedFrames) to (rawSumY / qualifiedFrames)
-            else rawGazeAverages.add((rawSumX / qualifiedFrames) to (rawSumY / qualifiedFrames))
-            if (screenPoints.size > index) screenPoints[index] = target.x to target.y
-            else screenPoints.add(target.x to target.y)
+                if (featureSamplesPerPoint.size > index) featureSamplesPerPoint[index] = ArrayList(samples)
+                else featureSamplesPerPoint.add(ArrayList(samples))
+                if (rawGazeAverages.size > index) rawGazeAverages[index] = (rawSumX / qualifiedFrames) to (rawSumY / qualifiedFrames)
+                else rawGazeAverages.add((rawSumX / qualifiedFrames) to (rawSumY / qualifiedFrames))
+                if (screenPoints.size > index) screenPoints[index] = target.x to target.y
+                else screenPoints.add(target.x to target.y)
 
-            val next = index + 1
-            if (next >= CalibrationTargets.ALL.size) {
-                finishCalibration()
-            } else {
-                _uiState.value = _uiState.value.copy(
-                    currentPointIndex = next,
-                    isCollecting = false,
-                )
-            }
+                val next = index + 1
+                if (next >= CalibrationTargets.ALL.size) {
+                    finishCalibration()
+                } else {
+                    _uiState.value = _uiState.value.copy(
+                        currentPointIndex = next,
+                        isCollecting = false,
+                    )
+                }
             } finally {
-                // Perf audit P8: never leave the advanced pipeline latched on.
-                faceTracker.setCalibrationCollecting(false)
+                if (gen == collectSessionGen) {
+                    faceTracker.setCalibrationCollecting(false)
+                }
             }
         }
     }
@@ -265,13 +279,6 @@ class GazeCalibrationViewModel @Inject constructor(
         val metrics = appContext.resources.displayMetrics
         var anySaved = false
 
-        // Fix (audit #2): "did the user actually look at the dots?" The per-target
-        // checks gate quality/pose per frame, but a user who stares at ONE spot
-        // for all 9 targets passes them all — and the model then learns that
-        // identical eye pattern "means" nine different screen points. If the
-        // raw-gaze centroids of the targets are all nearly identical, the eye
-        // signal carries no target information: refuse to save anything rather
-        // than shipping a confidently wrong calibration.
         val centroids = rawGazeAverages.toList()
         if (centroids.size >= 2) {
             var spread = 0f
@@ -316,7 +323,15 @@ class GazeCalibrationViewModel @Inject constructor(
         }
 
         // ---- 2) Affine fallback on the same session's averaged raw ratios ----
-        if (fitAffineFallback()) anySaved = true
+        val affineSaved = fitAffineFallback()
+        if (affineSaved) {
+            anySaved = true
+            if (!fit.isSuccess || fit.model == null) {
+                // Clear any stale personalized model so the newly saved affine calibration takes effect.
+                settingsRepository.updatePersonalizedGazeCalibration("")
+                savedP95 = null
+            }
+        }
 
         if (anySaved) {
             _uiState.value = _uiState.value.copy(
@@ -349,35 +364,34 @@ class GazeCalibrationViewModel @Inject constructor(
             var screen = screenPoints.toList()
             if (gaze.size < 3) return false
 
-        var calibration = GazeCalibration.fit(gaze, screen)
-        var residuals = calibration.residuals(gaze, screen)
+            var calibration = GazeCalibration.fit(gaze, screen)
+            var residuals = calibration.residuals(gaze, screen)
 
-        // One clearly-off target is dropped and the fit recomputed (kept from
-        // the old 5-point flow: an affine fit through enough points always
-        // "succeeds", even when a sample was a miss).
-        if (residuals.isNotEmpty()) {
-            val worst = residuals.indices.maxByOrNull { residuals[it] } ?: -1
-            val median = residuals.sorted().getOrNull(residuals.size / 2) ?: 0f
-            if (worst >= 0 && residuals[worst] > OUTLIER_ABSOLUTE &&
-                residuals[worst] > median * OUTLIER_RELATIVE && gaze.size > MIN_FIT_POINTS
-            ) {
-                gaze = gaze.filterIndexed { i, _ -> i != worst }
-                screen = screen.filterIndexed { i, _ -> i != worst }
-                calibration = GazeCalibration.fit(gaze, screen)
-                residuals = calibration.residuals(gaze, screen)
+            if (residuals.isNotEmpty()) {
+                val worst = residuals.indices.maxByOrNull { residuals[it] } ?: -1
+                val median = residuals.sorted().getOrNull(residuals.size / 2) ?: 0f
+                if (worst >= 0 && residuals[worst] > OUTLIER_ABSOLUTE &&
+                    residuals[worst] > median * OUTLIER_RELATIVE && gaze.size > MIN_FIT_POINTS
+                ) {
+                    gaze = gaze.filterIndexed { i, _ -> i != worst }
+                    screen = screen.filterIndexed { i, _ -> i != worst }
+                    calibration = GazeCalibration.fit(gaze, screen)
+                    residuals = calibration.residuals(gaze, screen)
+                }
             }
-        }
 
-        val meanResidual = if (residuals.isEmpty()) 1f else residuals.average().toFloat()
-        if (meanResidual > MAX_MEAN_RESIDUAL) {
-            Timber.w("Affine gaze fallback rejected: mean residual %.3f", meanResidual)
-            return false
-        }
-        settingsRepository.updateGazeCalibration(
-            com.aircontrol.tracking.GazeCalibration.toStringV2(calibration.toFloatArray()),
-        )
-        Timber.i("Affine gaze fallback saved (mean residual %.3f)", meanResidual)
-        true
+            val meanResidual = if (residuals.isEmpty()) 1f else residuals.average().toFloat()
+            if (!meanResidual.isFinite() || meanResidual > MAX_MEAN_RESIDUAL) {
+                Timber.w("Affine gaze fallback rejected: mean residual %.3f", meanResidual)
+                return false
+            }
+            settingsRepository.updateGazeCalibration(
+                com.aircontrol.tracking.GazeCalibration.toStringV2(calibration.toFloatArray()),
+            )
+            Timber.i("Affine gaze fallback saved (mean residual %.3f)", meanResidual)
+            true
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Timber.e(e, "Affine gaze fallback fit failed")
             false
@@ -386,21 +400,20 @@ class GazeCalibrationViewModel @Inject constructor(
 
     /** Clears the error and retries the current point (explicit user action). */
     fun retryCurrentPoint() {
+        activePointJob?.cancel()
+        prereqJob?.cancel()
+        val gen = ++collectSessionGen
         val index = _uiState.value.currentPointIndex
         trimCollectedDataTo(index)
-        // A failure mid-flow often means a hard precondition broke (camera
-        // stopped, master switch flipped). Re-verify everything — it is cheap —
-        // then recollect this exact dot; partial data for the other dots is
-        // retained (Fix verified critical #5: the old retry either no-oped via
-        // the prereq re-check or appended mismatched 10th-point data).
         _uiState.value = _uiState.value.copy(
             error = null,
             isCollecting = false,
             prerequisitesChecked = false,
             awaitingStart = false,
         )
-        viewModelScope.launch {
+        prereqJob = viewModelScope.launch {
             val prefs = settingsRepository.userPreferences.first()
+            if (gen != collectSessionGen) return@launch
             val blockedBy = when {
                 !prefs.eyeTrackingEnabled -> GazeCalibrationError.EYE_TRACKING_DISABLED
                 !prefs.gesturesEnabled -> GazeCalibrationError.MASTER_SWITCH_OFF
@@ -414,6 +427,7 @@ class GazeCalibrationViewModel @Inject constructor(
             val firstFace = withTimeoutOrNull(FACE_WARMUP_TIMEOUT_MS) {
                 faceTracker.gazeObservations.first { it.faceDetected }
             }
+            if (gen != collectSessionGen) return@launch
             if (firstFace == null) {
                 _uiState.value = _uiState.value.copy(
                     error = GazeCalibrationError.FACE_NOT_VISIBLE,
@@ -428,6 +442,10 @@ class GazeCalibrationViewModel @Inject constructor(
 
     /** Restarts calibration from scratch. */
     fun restartCalibration() {
+        activePointJob?.cancel()
+        prereqJob?.cancel()
+        collectSessionGen++
+        faceTracker.setCalibrationCollecting(false)
         featureSamplesPerPoint.clear()
         rawGazeAverages.clear()
         screenPoints.clear()

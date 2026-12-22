@@ -35,8 +35,9 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,12 +46,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import com.aircontrol.R
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aircontrol.accessibility.GestureAction
 import com.aircontrol.accessibility.displayNameRes
 import com.aircontrol.data.model.CustomGesture
@@ -65,12 +68,17 @@ fun CustomGestureScreen(
     onNavigateBack: () -> Unit,
     viewModel: CustomGestureViewModel = hiltViewModel(),
 ) {
-    val customGestures by viewModel.customGestures.collectAsState()
-    val creatorState by viewModel.creatorState.collectAsState()
+    val customGestures by viewModel.customGestures.collectAsStateWithLifecycle()
+    val creatorState by viewModel.creatorState.collectAsStateWithLifecycle()
     var showCreator by rememberSaveable { mutableStateOf(false) }
     // Fix (verified U2): deletion used to fire on a single tap with no
     // confirmation and no undo — an accidental tap erased a long recording.
     var pendingDelete by remember { mutableStateOf<com.aircontrol.data.model.CustomGesture?>(null) }
+
+    BackHandler(enabled = showCreator) {
+        showCreator = false
+        viewModel.resetCreator()
+    }
 
     Scaffold(
         topBar = {
@@ -282,11 +290,18 @@ private fun CustomGestureCreatorPanel(
         CustomGesturePose.entries.forEach { pose ->
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .selectable(
+                        selected = state.selectedPose == pose,
+                        role = Role.RadioButton,
+                        onClick = { onPoseChange(pose) },
+                    )
+                    .padding(vertical = 4.dp),
             ) {
                 RadioButton(
                     selected = state.selectedPose == pose,
-                    onClick = { onPoseChange(pose) },
+                    onClick = null,
                 )
                 Text(stringResource(pose.displayNameRes()), modifier = Modifier.padding(start = 8.dp))
             }
@@ -334,11 +349,18 @@ private fun CustomGestureCreatorPanel(
         CustomGestureDirection.entries.forEach { direction ->
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .selectable(
+                        selected = state.selectedDirection == direction,
+                        role = Role.RadioButton,
+                        onClick = { onDirectionChange(direction) },
+                    )
+                    .padding(vertical = 4.dp),
             ) {
                 RadioButton(
                     selected = state.selectedDirection == direction,
-                    onClick = { onDirectionChange(direction) },
+                    onClick = null,
                 )
                 Text(stringResource(direction.displayNameRes()), modifier = Modifier.padding(start = 8.dp))
             }

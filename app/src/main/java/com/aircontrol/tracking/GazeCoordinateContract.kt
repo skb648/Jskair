@@ -58,7 +58,14 @@ data class RawIrisGaze(
     val eyesUsed: Int,
 ) {
     val isValid: Boolean
-        get() = h.isFinite() && v.isFinite() && eyesUsed in 1..2
+        get() = h.isFinite() &&
+            v.isFinite() &&
+            signedTravelX.isFinite() &&
+            signedTravelY.isFinite() &&
+            eyeOpenness.isFinite() &&
+            eyeQuality.isFinite() &&
+            binocularAgreement.isFinite() &&
+            eyesUsed in 1..2
 }
 
 /**
@@ -68,7 +75,7 @@ data class RawIrisGaze(
 object RawIrisGazeExtractor {
     private const val HORIZONTAL_HALF_APERTURE = 0.5f
     private const val MIN_EYE_QUALITY = 0.05f
-    private const val MIN_VERTICAL_HALF_APERTURE = 0.02f
+    private const val MIN_VERTICAL_HALF_APERTURE = 0.05f
     private const val SPREAD_FULL_REJECT = 1.0f
 
     fun from(features: BinocularEyeFeatures): RawIrisGaze? {
@@ -101,6 +108,7 @@ object RawIrisGazeExtractor {
 
         val meanX = if (totalWeight > 0f) weightedX / totalWeight else 0f
         val meanY = if (totalWeight > 0f) weightedY / totalWeight else 0f
+        if (!meanX.isFinite() || !meanY.isFinite()) return null
 
         val agreement = if (left != null && right != null) {
             val leftX = left.irisViewerX / HORIZONTAL_HALF_APERTURE
@@ -116,13 +124,15 @@ object RawIrisGazeExtractor {
             // gate that requires bilateral evidence.
             0f
         }
+        val eyeOpenness = sumEar / count
+        if (!eyeOpenness.isFinite() || !agreement.isFinite()) return null
 
         return RawIrisGaze(
             h = (0.5f + meanX * 0.5f).coerceIn(0f, 1f),
             v = (0.5f + meanY * 0.5f).coerceIn(0f, 1f),
             signedTravelX = meanX,
             signedTravelY = meanY,
-            eyeOpenness = sumEar / count,
+            eyeOpenness = eyeOpenness,
             eyeQuality = (sumQuality / count).coerceIn(0f, 1f),
             binocularAgreement = agreement.coerceIn(0f, 1f),
             eyesUsed = count,
@@ -132,5 +142,9 @@ object RawIrisGazeExtractor {
     private fun isUsable(eye: EyeFeatures): Boolean =
         eye.irisViewerX.isFinite() &&
             eye.irisViewerY.isFinite() &&
+            eye.eyelidOpening.isFinite() &&
+            eye.ear.isFinite() &&
+            eye.quality.isFinite() &&
+            eye.quality in MIN_EYE_QUALITY..1f &&
             eye.quality > MIN_EYE_QUALITY
 }

@@ -84,6 +84,15 @@ interface SettingsRepository {
 
     suspend fun updateGestureAction(key: String, action: String)
 
+    suspend fun swapGestureActions(keyA: String, keyB: String) {}
+
+    suspend fun replaceGestureMap(config: GestureMapConfig) {}
+
+    suspend fun updateBlinkAndEyeTracking(blinkEnabled: Boolean, eyeTrackingEnabled: Boolean) {
+        updateBlinkClickEnabled(blinkEnabled)
+        updateEyeTrackingEnabled(eyeTrackingEnabled)
+    }
+
     suspend fun resetGestureMapToDefaults()
 
     // Custom gestures

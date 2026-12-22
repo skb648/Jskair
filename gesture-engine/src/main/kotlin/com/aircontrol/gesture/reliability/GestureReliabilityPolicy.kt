@@ -13,5 +13,5 @@ object GestureReliabilityPolicy {
         lastPinchEndMs <= 0L || nowMs - lastPinchEndMs >= SWIPE_SUPPRESSION_AFTER_PINCH_MS
 
     fun withinDoubleTapWindow(nowMs: Long, previousTapMs: Long): Boolean =
-        previousTapMs > 0L && nowMs - previousTapMs <= DOUBLE_TAP_MAX_GAP_MS
+        previousTapMs > 0L && (nowMs - previousTapMs) in 1L..DOUBLE_TAP_MAX_GAP_MS
 }

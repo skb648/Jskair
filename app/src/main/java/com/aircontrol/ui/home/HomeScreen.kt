@@ -52,7 +52,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,11 +81,6 @@ import com.aircontrol.ui.components.BiometricHandHud
 import com.aircontrol.ui.components.CursorLatencyArenaCard
 import com.aircontrol.ui.components.HandPresenceIndicator
 import com.aircontrol.ui.components.LivePipelineTelemetryHud
-import com.aircontrol.ui.theme.ElectricBlue
-import com.aircontrol.ui.theme.ErrorRed
-import com.aircontrol.ui.theme.SuccessGreen
-import com.aircontrol.ui.theme.TextSecondary
-import com.aircontrol.ui.theme.WarningOrange
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -135,6 +130,7 @@ fun HomeScreen(
         }
     }
 
+    val settingsCd = stringResource(R.string.content_description_settings)
     Scaffold(
         topBar = {
             TopAppBar(
@@ -151,7 +147,7 @@ fun HomeScreen(
                             onNavigateToSettings()
                         },
                         modifier = Modifier.semantics {
-                            contentDescription = "Settings"
+                            contentDescription = settingsCd
                         },
                     ) {
                         Icon(
@@ -288,6 +284,7 @@ fun HomeScreen(
                             ServiceState.PAUSED -> stringResource(R.string.home_power_paused_cd)
                             ServiceState.OFF -> stringResource(R.string.home_power_off_cd)
                         },
+                        reducedMotion = preferences.reducedMotion,
                     )
 
                     // Fix (audit #23): Enabled vs Ready — say whether the gaze
@@ -316,9 +313,9 @@ fun HomeScreen(
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = when (serviceState) {
-                            ServiceState.ACTIVE -> SuccessGreen
-                            ServiceState.PAUSED -> WarningOrange
-                            ServiceState.OFF -> ErrorRed
+                            ServiceState.ACTIVE -> MaterialTheme.colorScheme.secondary
+                            ServiceState.PAUSED -> MaterialTheme.colorScheme.tertiary
+                            ServiceState.OFF -> MaterialTheme.colorScheme.error
                         },
                     )
 
@@ -331,6 +328,8 @@ fun HomeScreen(
                     ) {
                         HandPresenceIndicator(
                             handDetected = handDetected,
+                            activeColor = MaterialTheme.colorScheme.secondary,
+                            reducedMotion = preferences.reducedMotion,
                         )
                         Text(
                             text = when {
@@ -340,7 +339,7 @@ fun HomeScreen(
                                 else -> stringResource(R.string.home_no_hand)
                             },
                             style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
 
@@ -379,6 +378,7 @@ fun HomeScreen(
                         pinchProximity = pinchProximity,
                         lastActionLabel = lastActionLabel,
                         hudHeight = 165.dp,
+                        reducedMotion = preferences.reducedMotion,
                     )
                 }
             }
@@ -386,7 +386,7 @@ fun HomeScreen(
             Spacer(modifier = Modifier.height(Dimens.spacing16))
 
             // === Collapsible Pro HUD & Latency Arena (clean default Home screen) ===
-            var showDiagnostics by remember { mutableStateOf(false) }
+            var showDiagnostics by rememberSaveable { mutableStateOf(false) }
             Card(
                 onClick = { showDiagnostics = !showDiagnostics },
                 modifier = Modifier.fillMaxWidth(),
@@ -439,6 +439,7 @@ fun HomeScreen(
                     Spacer(modifier = Modifier.height(Dimens.spacing16))
                     CursorLatencyArenaCard(
                         cursorState = cursorState,
+                        reducedMotion = preferences.reducedMotion,
                     )
                 }
             }
@@ -611,7 +612,7 @@ private fun StatChip(
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = TextSecondary,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
@@ -624,6 +625,8 @@ private fun QuickToggleCard(
     onToggle: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
     val onLabel = stringResource(R.string.state_on)
     val offLabel = stringResource(R.string.state_off)
     Card(
@@ -638,7 +641,7 @@ private fun QuickToggleCard(
             },
         colors = CardDefaults.cardColors(
             containerColor = if (enabled) {
-                ElectricBlue.copy(alpha = 0.12f)
+                primaryColor.copy(alpha = 0.12f)
             } else {
                 MaterialTheme.colorScheme.surface
             },
@@ -655,21 +658,21 @@ private fun QuickToggleCard(
             Icon(
                 imageVector = icon,
                 contentDescription = null, // decorative: label below provides TalkBack
-                tint = if (enabled) ElectricBlue else TextSecondary,
+                tint = if (enabled) primaryColor else mutedColor,
                 modifier = Modifier.size(Dimens.iconMedium),
             )
             Spacer(modifier = Modifier.height(Dimens.spacing4))
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
-                color = if (enabled) ElectricBlue else TextSecondary,
+                color = if (enabled) primaryColor else mutedColor,
             )
             Spacer(modifier = Modifier.height(Dimens.spacing4))
             Box(
                 modifier = Modifier
                     .size(6.dp)
                     .clip(CircleShape)
-                    .background(if (enabled) ElectricBlue else MaterialTheme.colorScheme.outlineVariant),
+                    .background(if (enabled) primaryColor else MaterialTheme.colorScheme.outlineVariant),
             )
         }
     }
@@ -697,8 +700,8 @@ private fun PermissionWarningCard(
     // red as a missing camera made a fresh install look broken at the exact moment
     // the user is deciding whether the app works.
     val accentColor = when (missingPermission) {
-        MissingPermission.NOTIFICATIONS -> WarningOrange
-        else -> ErrorRed
+        MissingPermission.NOTIFICATIONS -> MaterialTheme.colorScheme.tertiary
+        else -> MaterialTheme.colorScheme.error
     }
 
     Card(

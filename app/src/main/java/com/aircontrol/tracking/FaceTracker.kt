@@ -46,66 +46,38 @@ class FaceTrackerImpl @Inject constructor(
     private val inFlight = InFlightGate()
     private val pendingConsumed = InFlightCompletionSlot()
 
-    // Perf audit P7: guards detectAsync submission against close().
     private val closeLock = Any()
+    private val jumpLock = Any()
+    private val sessionGenCounter = java.util.concurrent.atomic.AtomicLong(0L)
+    @Volatile private var activeSessionGen = 0L
     @Volatile private var lastSubmittedTimestampMs = Long.MIN_VALUE
 
-    // Perf audit P8: true only while a gaze-calibration session is actively
-    // collecting. Together with a non-null personalized model it decides
-    // whether the per-frame feature-vector tier runs at all.
     @Volatile private var calibrationCollecting = false
 
-    // Fix A5: the active personalized model (null = legacy ratio mode).
-    @Volatile private var personalizedModel: PersonalizedGazeCalibrationModel? = null
+    private data class ActiveModel(
+        val model: PersonalizedGazeCalibrationModel,
+        val reliability: Float,
+    )
 
-    // Fix (audit A4): the personalized prediction is checked against the measured
-    // iris motion by a stateful policy that HOLDS instead of dropping frames.
+    @Volatile private var activeModel: ActiveModel? = null
     private val jumpPolicy = GazeJumpPolicy()
 
-    /**
-     * Reliability of the installed personalized model, in [0,1].
-     *
-     * Not a new threshold: it is the model's own cross-validated p95 error mapped
-     * against [WORST_ACCEPTED_P95_ERROR] — the very bound
-     * `PersonalizedGazeCalibrationFitter` uses to decide whether to keep a fit at
-     * all. A model that barely passed is allowed to move the cursor but is not
-     * trusted for blind taps, which is what the previous shared 0.45 gate got wrong
-     * in the other direction (it rejected GOOD raw gaze because a 0.75 pose factor
-     * was multiplied into it).
-     */
-    @Volatile private var modelReliability: Float? = null
-
-    /** Phase 1 diagnostics. Written only when [diagnosticsEnabled] (debug builds). */
     private val _diagnostics = GazeDiagnostics()
     override val diagnostics: GazeDiagnostics get() = _diagnostics
     private val diagnosticsEnabled = com.aircontrol.BuildConfig.DEBUG
 
-    // Dimensions of the last submitted image (the mirrored/rotated analysis
-    // bitmap), needed to build aspect-correct FaceLandmarkFrames.
-    @Volatile private var lastImageWidthPx: Int = 0
-    @Volatile private var lastImageHeightPx: Int = 0
-
     private val _gazePoints = MutableSharedFlow<GazePoint>(
-        // P0-3: the cursor channel is latest-wins, not a queue. A 64-slot buffer is >3 s of eye
-        // frames, and a collector that is even slightly behind replays them in order — which is
-        // what made the pointer walk through the recent past instead of pointing where the eyes are
-        // now. One slot means the consumer paints the newest sample and skips whatever piled up;
-        // overflow dropping is then a no-op rather than a policy.
         extraBufferCapacity = 1,
         onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST,
     )
     override val gazePoints: SharedFlow<GazePoint> = _gazePoints.asSharedFlow()
 
     private val _gazeObservations = MutableSharedFlow<GazeObservation>(
-        // Fix (audit #16): calibration collect windows must not lose samples to a
-        // busy collector; 64 slots ≈ >3s of 20fps eye-mode frames.
         extraBufferCapacity = 64,
         onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST,
     )
     override val gazeObservations: SharedFlow<GazeObservation> = _gazeObservations.asSharedFlow()
 
-    // CPU by default: GPU delegates can kill the whole process inside OEM drivers
-    // (see 5a3a971). GPU is opt-in from Settings and guarded by [gpuCrashGuard].
     @Volatile private var gpuEnabled: Boolean = false
     private val gpuCrashGuard by lazy { GpuCrashGuard(context, "face") }
     @Volatile private var gpuRuntimeFailed: Boolean = false
@@ -118,6 +90,13 @@ class FaceTrackerImpl @Inject constructor(
             gpuEnabled = enabled
             if (enabled) {
                 gpuRuntimeFailed = false
+                if (gpuCrashGuard.isBlocked) {
+                    if (_isInitialized && _activeDelegate == "CPU") {
+                        _activeDelegate = "CPU_FALLBACK"
+                        com.aircontrol.runtime.PerfTelemetry.recordFaceDelegate(_activeDelegate)
+                    }
+                    return
+                }
             }
             if (_isInitialized && !isClosing) {
                 close()
@@ -139,36 +118,40 @@ class FaceTrackerImpl @Inject constructor(
                 return
             }
 
-            // isClosing stays true after close so late MediaPipe callbacks are inert.
             isClosing = false
+            val sessionGen = sessionGenCounter.incrementAndGet()
+            activeSessionGen = sessionGen
+
             val isRobolectric = android.os.Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
-            val canTryGpu = gpuEnabled && !gpuRuntimeFailed && !isRobolectric &&
+            val gpuBlocked = gpuCrashGuard.isBlocked
+            val canTryGpu = gpuEnabled && !gpuRuntimeFailed && !isRobolectric && !gpuBlocked &&
                 gpuCrashGuard.beforeGpuAttempt()
             var resolvedDelegateLabel = "CPU"
+            val attemptedDelegateLabel = if (canTryGpu) "GPU+CPU" else "CPU"
             val landmarker = if (canTryGpu) {
-                tryInitializeWithDelegate(Delegate.GPU)?.also { resolvedDelegateLabel = "GPU" }
-                    ?: tryInitializeWithDelegate(Delegate.CPU)?.also {
+                tryInitializeWithDelegate(Delegate.GPU, sessionGen)?.also { resolvedDelegateLabel = "GPU" }
+                    ?: tryInitializeWithDelegate(Delegate.CPU, sessionGen)?.also {
                         resolvedDelegateLabel = "CPU_FALLBACK"
                         gpuRuntimeFailed = true
                         gpuCrashGuard.markFailed()
                     }
             } else {
-                tryInitializeWithDelegate(Delegate.CPU)?.also {
-                    resolvedDelegateLabel = if (gpuEnabled && (gpuRuntimeFailed || isRobolectric)) "CPU_FALLBACK" else "CPU"
+                tryInitializeWithDelegate(Delegate.CPU, sessionGen)?.also {
+                    resolvedDelegateLabel = if (gpuEnabled && (gpuRuntimeFailed || gpuBlocked || isRobolectric)) "CPU_FALLBACK" else "CPU"
                 }
             }
             if (landmarker == null) {
                 _activeDelegate = "ERROR"
                 com.aircontrol.runtime.PerfTelemetry.recordFaceDelegate(_activeDelegate)
-                StageLog.failure(StageLog.Stage.FACE_TRACKER_INIT, COMPONENT, "FaceLandmarker.createFromOptions(CPU) failed", lastInitError)
+                StageLog.failure(StageLog.Stage.FACE_TRACKER_INIT, COMPONENT, "FaceLandmarker.createFromOptions($attemptedDelegateLabel) failed", lastInitError)
                 return
             }
             faceLandmarker = landmarker
             _activeDelegate = resolvedDelegateLabel
             _isInitialized = true
-            jumpPolicy.reset()
+            synchronized(jumpLock) { jumpPolicy.reset() }
             com.aircontrol.runtime.PerfTelemetry.recordFaceDelegate(_activeDelegate)
-            StageLog.success(StageLog.Stage.FACE_TRACKER_INIT, COMPONENT, "delegate=${_activeDelegate} model=$MODEL_FILE matrix=true")
+            StageLog.success(StageLog.Stage.FACE_TRACKER_INIT, COMPONENT, "delegate=${_activeDelegate} model=$MODEL_FILE")
             com.aircontrol.runtime.PerfTelemetry.recordTrackerEvent(
                 "face-initialized(${_activeDelegate})",
                 android.os.SystemClock.elapsedRealtime(),
@@ -177,22 +160,27 @@ class FaceTrackerImpl @Inject constructor(
     }
 
     override fun updatePersonalizedModel(model: PersonalizedGazeCalibrationModel?) {
-        jumpPolicy.reset()
-        personalizedModel = model
-        modelReliability = model?.let {
-            (1f - (it.validationMetrics.p95NormalizedError / WORST_ACCEPTED_P95_ERROR).toFloat())
-                .coerceIn(0f, 1f)
+        val next = model?.let {
+            val p95 = it.validationMetrics.p95NormalizedError
+            val reliability = if (p95.isFinite() && p95 >= 0.0) {
+                (1f - (p95 / WORST_ACCEPTED_P95_ERROR).toFloat()).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+            ActiveModel(it, reliability)
+        }
+        synchronized(jumpLock) {
+            activeModel = next
+            jumpPolicy.reset()
         }
         Timber.i(
             if (model != null) "Personalized gaze model activated (trained %d, val p95 %.4f)"
-                .format(model.createdAtMs, model.validationMetrics.p95NormalizedError)
+                .format(java.util.Locale.US, model.createdAtMs, model.validationMetrics.p95NormalizedError)
             else "Personalized gaze model cleared — falling back to iris ratios",
         )
     }
 
     override fun processFrame(mpImage: MPImage, timestampMs: Long, onConsumed: (() -> Unit)?): Boolean {
-        // Saturation check FIRST, before the lock: a device that cannot keep up must shed frames
-        // instead of queueing them, and the shed has to be as cheap as possible.
         val nowMs = android.os.SystemClock.elapsedRealtime()
         val reservationToken = inFlight.tryReserve(nowMs) ?: run {
             onConsumed?.invoke()
@@ -203,29 +191,31 @@ class FaceTrackerImpl @Inject constructor(
             onConsumed?.invoke()
             return false
         }
-        // Perf audit P7: submission and close share one lock, so a submission can never interleave
-        // with landmarker.close() on another thread (a native use-after-close window).
         var accepted = false
+        var displacedCallback: (() -> Unit)? = null
         try {
             synchronized(closeLock) {
                 if (!isClosing) {
                     val landmarker = faceLandmarker
                     if (landmarker != null) {
-                        lastImageWidthPx = mpImage.width
-                        lastImageHeightPx = mpImage.height
+                        val widthPx = runCatching { mpImage.width }.getOrDefault(0)
+                        val heightPx = runCatching { mpImage.height }.getOrDefault(0)
                         val mediaPipeTimestampMs = if (timestampMs <= lastSubmittedTimestampMs) {
                             lastSubmittedTimestampMs + 1L
                         } else {
                             timestampMs
                         }
                         lastSubmittedTimestampMs = mediaPipeTimestampMs
-                        pendingConsumed.replace(
+                        displacedCallback = pendingConsumed.replace(
                             InFlightCompletionSlot.Pending(
                                 reservationToken = reservationToken,
                                 mediaPipeTimestampMs = mediaPipeTimestampMs,
                                 onConsumed = onConsumed,
+                                widthPx = widthPx,
+                                heightPx = heightPx,
+                                sessionGeneration = activeSessionGen,
                             ),
-                        )?.onConsumed?.invoke()
+                        )?.onConsumed
                         landmarker.detectAsync(mpImage, mediaPipeTimestampMs)
                         accepted = true
                     }
@@ -234,6 +224,7 @@ class FaceTrackerImpl @Inject constructor(
         } catch (e: Throwable) {
             Timber.e(e, "Error processing face frame: submission failed")
         }
+        displacedCallback?.invoke()
         if (!accepted) {
             inFlight.release(reservationToken)
             (pendingConsumed.cancelForToken(reservationToken)?.onConsumed ?: onConsumed)?.invoke()
@@ -253,27 +244,28 @@ class FaceTrackerImpl @Inject constructor(
     }
 
     override fun close() {
-        runCatching { gpuCrashGuard.onGracefulClose() }
-        // Perf audit P7: no unconditional 200 ms latch wait — MediaPipe's own
-        // close() drains the graph, and the lock keeps submissions out.
+        val pendingToRelease: (() -> Unit)?
+        val hadLandmarker: Boolean
         synchronized(closeLock) {
-            if (!_isInitialized && faceLandmarker == null) {
-                isClosing = true
-                return
-            }
+            hadLandmarker = _isInitialized || faceLandmarker != null
             isClosing = true
+            activeSessionGen = sessionGenCounter.incrementAndGet()
             try {
                 faceLandmarker?.close()
             } catch (e: Throwable) {
                 Timber.e(e, "Error closing FaceLandmarker")
             }
+            if (hadLandmarker) {
+                runCatching { gpuCrashGuard.onGracefulClose() }
+            }
             faceLandmarker = null
             _isInitialized = false
             _activeDelegate = "UNINITIALIZED"
-            // Intentionally keep isClosing=true until the next initialize().
+            inFlight.reset()
+            pendingToRelease = pendingConsumed.clear()?.onConsumed
         }
-        inFlight.reset()
-        pendingConsumed.clear()?.onConsumed?.invoke()
+        pendingToRelease?.invoke()
+        if (!hadLandmarker) return
         com.aircontrol.runtime.PerfTelemetry.recordFaceDelegate("UNINITIALIZED")
 
         Timber.i("FaceTracker closed")
@@ -284,23 +276,25 @@ class FaceTrackerImpl @Inject constructor(
     }
 
     override fun setCalibrationCollecting(active: Boolean) {
-        // Perf audit P8: a calibration session needs the per-frame feature
-        // vectors; nothing else does unless a personalized model is installed.
         calibrationCollecting = active
     }
 
     override fun isInitialized(): Boolean = _isInitialized
 
     @Suppress("DEPRECATION")
-    private fun handleResult(result: FaceLandmarkerResult, resultTimestampMs: Long) {
-        // Buffer lifetime first, before any early return (see HandTracker for the reasoning).
+    private fun handleResult(
+        result: FaceLandmarkerResult,
+        resultTimestampMs: Long,
+        sessionGen: Long,
+    ) {
+        if (sessionGen != activeSessionGen) return
         val completion = pendingConsumed.takeForTimestamp(resultTimestampMs) ?: return
         inFlight.release(completion.reservationToken)
         completion.onConsumed?.invoke()
-        if (_activeDelegate == "GPU") gpuCrashGuard.onGpuResult()
-        if (isClosing || !_isInitialized) {
+        if (sessionGen != activeSessionGen || isClosing || !_isInitialized) {
             return
         }
+        if (_activeDelegate == "GPU") gpuCrashGuard.onGpuResult()
         val nowMs = android.os.SystemClock.elapsedRealtime()
         val latencyMs = nowMs - resultTimestampMs
         if (latencyMs in 0..60_000L) {
@@ -308,8 +302,9 @@ class FaceTrackerImpl @Inject constructor(
         }
 
         val faceLandmarks = result.faceLandmarks()
-        val width = lastImageWidthPx
-        val height = lastImageHeightPx
+        val width = completion.widthPx
+        val height = completion.heightPx
+        val currentActiveModel = activeModel
         if (faceLandmarks.isEmpty()) {
             val ts = resultTimestampMs.coerceAtLeast(0L)
             _gazePoints.tryEmit(
@@ -332,7 +327,7 @@ class FaceTrackerImpl @Inject constructor(
                         leftEyeQuality = 0f, rightEyeQuality = 0f, ear = 1f, rawIrisX = 0.5f, rawIrisY = 0.5f,
                         headYawDeg = Float.NaN, headPitchDeg = Float.NaN, headPoseValid = false,
                         headPoseConfidence = 0f, calibrationActive = calibrationCollecting,
-                        personalizedModelActive = personalizedModel != null,
+                        personalizedModelActive = currentActiveModel != null,
                         personalizedPredictionX = Float.NaN, personalizedPredictionY = Float.NaN,
                         rawConfidence = 0f, finalConfidence = 0f,
                         smoothingInputX = Float.NaN, smoothingInputY = Float.NaN,
@@ -348,11 +343,10 @@ class FaceTrackerImpl @Inject constructor(
         val landmarks = faceLandmarks[0]
         val ts = resultTimestampMs.coerceAtLeast(0L)
 
-        // ---- ONE geometry source for every consumer (Phase 2/3) ----
         var features: BinocularEyeFeatures? = null
         var pose: HeadPoseEstimate? = null
         var featureVector: CalibrationFeatureVector? = null
-        val needsFeatureVector = personalizedModel != null || calibrationCollecting
+        val needsFeatureVector = currentActiveModel != null || calibrationCollecting
         if (landmarks.size >= CanonicalEyes.MIN_LANDMARK_COUNT && width > 0 && height > 0) {
             runCatching {
                 val frame = buildFaceLandmarkFrame(result, landmarks, ts, width, height)
@@ -370,11 +364,11 @@ class FaceTrackerImpl @Inject constructor(
 
         val raw = features?.let(RawIrisGazeExtractor::from)
 
-        // ---- VALIDITY + QUALITY, decided once (Phase 5/6) ----
         val headAngleDeg = pose?.takeIf { it.isValid }?.let {
             max(kotlin.math.abs(it.yawDeg), kotlin.math.abs(it.pitchDeg))
         }
-        val model = personalizedModel
+        val rollDeg = pose?.takeIf { it.isValid }?.rollDeg
+        val model = currentActiveModel?.model
         val uncertainty = GazeUncertainty(
             faceDetected = true,
             eyeQuality = raw?.eyeQuality ?: 0f,
@@ -382,20 +376,23 @@ class FaceTrackerImpl @Inject constructor(
             poseConfidence = pose?.takeIf { it.isValid }?.confidence,
             headAngleDeg = headAngleDeg,
             poseValid = pose?.isValid == true,
-            modelQuality = modelReliability,
+            modelQuality = currentActiveModel?.reliability,
             modelAbsent = model == null,
             eyesUsed = raw?.eyesUsed ?: 0,
+            rollDeg = rollDeg,
         )
         val eligibility = GazeEligibilityPolicy.evaluate(uncertainty)
 
-        // ---- TARGET ESTIMATION: raw gaze -> screen-normalized ----
         var screenX = 0.5f
         var screenY = 0.5f
         var space = GazePointSpace.CAMERA_RAW
         var jumpFactor = 1f
         var jumpHeld = false
+        var usedPersonalizedPrediction = false
         if (raw != null) {
-            // Head-pose continuous compensation: cancels head rotation/tilt drift
+            // In canonical unmirrored coords (+yaw = nose right, +pitch = nose down),
+            // eyes counter-rotate opposite the head turn when fixating a target; adding
+            // positive yaw/pitch terms cancels that drift on both matrix and fallback paths.
             val headCompX = if (pose != null && pose.isValid) pose.yawDeg * HEAD_POSE_COMPENSATION_FACTOR else 0f
             val headCompY = if (pose != null && pose.isValid) pose.pitchDeg * HEAD_POSE_COMPENSATION_FACTOR else 0f
             screenX = (raw.h + headCompX).coerceIn(0f, 1f)
@@ -405,19 +402,22 @@ class FaceTrackerImpl @Inject constructor(
             } else {
                 null
             }
-            if (prediction != null) {
-                val decision = jumpPolicy.evaluate(
-                    predictedX = prediction.first.coerceIn(0f, 1f),
-                    predictedY = prediction.second.coerceIn(0f, 1f),
-                    irisX = raw.signedTravelX,
-                    irisY = raw.signedTravelY,
-                    timestampMs = ts,
-                )
+            if (prediction != null && prediction.first.isFinite() && prediction.second.isFinite()) {
+                val decision = synchronized(jumpLock) {
+                    jumpPolicy.evaluate(
+                        predictedX = prediction.first.coerceIn(0f, 1f),
+                        predictedY = prediction.second.coerceIn(0f, 1f),
+                        irisX = raw.signedTravelX,
+                        irisY = raw.signedTravelY,
+                        timestampMs = ts,
+                    )
+                }
                 screenX = decision.x
                 screenY = decision.y
                 space = GazePointSpace.SCREEN_NORMALIZED
                 jumpFactor = decision.actionConfidenceFactor
                 jumpHeld = decision.outcome == GazeJumpPolicy.JumpOutcome.HOLD
+                usedPersonalizedPrediction = true
             }
         }
 
@@ -434,7 +434,6 @@ class FaceTrackerImpl @Inject constructor(
             else -> eligibility.rejectionReason
         }
 
-        // ---- EMIT: a face frame ALWAYS produces an observation ----
         val ear = raw?.eyeOpenness ?: 1f
         _gazeObservations.tryEmit(
             GazeObservation(
@@ -480,12 +479,11 @@ class FaceTrackerImpl @Inject constructor(
                 confidence = confidence,
                 actionConfidence = actionConfidence,
                 modelActive = model != null,
-                featureVector = featureVector,
+                usedPersonalizedPrediction = usedPersonalizedPrediction,
             )
         }
     }
 
-    /** Debug-only: writes one [GazeDiagnostics.Sample]; no allocation outside this branch. */
     private fun recordDiagnostics(
         timestampMs: Long,
         features: BinocularEyeFeatures?,
@@ -498,12 +496,12 @@ class FaceTrackerImpl @Inject constructor(
         confidence: Float,
         actionConfidence: Float,
         modelActive: Boolean,
-        featureVector: CalibrationFeatureVector?,
+        usedPersonalizedPrediction: Boolean,
     ) {
         _diagnostics.record(
             GazeDiagnostics.Sample(
                 timestampMs = timestampMs,
-                faceDetected = features != null,
+                faceDetected = true,
                 leftEyeValid = features?.left != null,
                 rightEyeValid = features?.right != null,
                 leftEyeQuality = features?.left?.quality ?: 0f,
@@ -517,8 +515,8 @@ class FaceTrackerImpl @Inject constructor(
                 headPoseConfidence = pose?.confidence ?: 0f,
                 calibrationActive = calibrationCollecting,
                 personalizedModelActive = modelActive,
-                personalizedPredictionX = if (modelActive) screenX else Float.NaN,
-                personalizedPredictionY = if (modelActive) screenY else Float.NaN,
+                personalizedPredictionX = if (usedPersonalizedPrediction) screenX else Float.NaN,
+                personalizedPredictionY = if (usedPersonalizedPrediction) screenY else Float.NaN,
                 rawConfidence = confidence,
                 finalConfidence = actionConfidence,
                 smoothingInputX = screenX,
@@ -531,9 +529,6 @@ class FaceTrackerImpl @Inject constructor(
                 gazeCursorY = screenY,
             ),
         )
-        // `featureVector` is only reported through the sample's model fields: a
-        // model that is installed but never fed a valid vector shows up as
-        // personalizedPredictionX = NaN, which is the actionable signal.
     }
 
     private fun buildFaceLandmarkFrame(
@@ -565,7 +560,7 @@ class FaceTrackerImpl @Inject constructor(
     private fun facialTransformationMatrix(result: FaceLandmarkerResult): FloatArray? = runCatching {
         val optional = result.facialTransformationMatrixes()
         if (!optional.isPresent || optional.get().isEmpty()) return@runCatching null
-        optional.get()[0].takeIf { it.size == 16 && it.all(Float::isFinite) }
+        optional.get()[0].takeIf { it.size == 16 && it.all(Float::isFinite) }?.clone()
     }.getOrNull()
 
     /** Last exception from [tryInitializeWithDelegate], for the stage record. */
@@ -582,7 +577,10 @@ class FaceTrackerImpl @Inject constructor(
         }
     }
 
-    internal fun tryInitializeWithDelegate(delegate: Delegate): FaceLandmarker? {
+    internal fun tryInitializeWithDelegate(
+        delegate: Delegate,
+        sessionGen: Long = activeSessionGen,
+    ): FaceLandmarker? {
         return try {
             val baseOptions = BaseOptions.builder()
                 .setModelAssetPath(MODEL_FILE)
@@ -597,10 +595,10 @@ class FaceTrackerImpl @Inject constructor(
                 .setMinTrackingConfidence(MIN_TRACKING_CONFIDENCE)
                 .setOutputFacialTransformationMatrixes(true)
                 .setResultListener { result, _ ->
-                    handleResult(result, result.timestampMs())
+                    handleResult(result, result.timestampMs(), sessionGen)
                 }
                 .setErrorListener { error ->
-                    handleRuntimeDelegateError(delegate, error)
+                    handleRuntimeDelegateError(delegate, error, sessionGen)
                 }
                 .build()
             FaceLandmarker.createFromOptions(context, options).also {
@@ -613,25 +611,35 @@ class FaceTrackerImpl @Inject constructor(
         }
     }
 
-    internal fun handleRuntimeDelegateError(delegate: Delegate, error: Throwable) {
+    internal fun handleRuntimeDelegateError(
+        delegate: Delegate,
+        error: Throwable,
+        sessionGen: Long = activeSessionGen,
+    ) {
         Timber.e(error, "FaceLandmarker runtime error (delegate=%s)", delegate)
-        inFlight.reset()
-        pendingConsumed.clear()?.onConsumed?.invoke()
-        if (delegate == Delegate.GPU && !gpuRuntimeFailed) {
-            gpuRuntimeFailed = true
+        val pendingToRelease: (() -> Unit)?
+        val shouldFallback: Boolean
+        synchronized(closeLock) {
+            if (sessionGen != activeSessionGen) return
+            inFlight.reset()
+            pendingToRelease = pendingConsumed.clear()?.onConsumed
+            shouldFallback = delegate == Delegate.GPU && !gpuRuntimeFailed && !isClosing
+            if (shouldFallback) {
+                gpuRuntimeFailed = true
+                _isInitialized = false
+            }
+        }
+        pendingToRelease?.invoke()
+        if (shouldFallback) {
             runCatching { gpuCrashGuard.markFailed() }
-            _isInitialized = false
             com.aircontrol.runtime.PerfTelemetry.recordTrackerEvent(
                 "face-gpu-runtime-fallback",
                 android.os.SystemClock.elapsedRealtime(),
             )
-            // Never call faceLandmarker.close() synchronously inside MediaPipe's
-            // ErrorListener callback: closing the native CalculatorGraph from its
-            // own callback thread deadlocks or aborts (pthread_join on self).
             Thread({
                 runCatching {
                     synchronized(closeLock) {
-                        if (!isClosing) {
+                        if (!isClosing && sessionGen == activeSessionGen) {
                             close()
                             initialize()
                         }

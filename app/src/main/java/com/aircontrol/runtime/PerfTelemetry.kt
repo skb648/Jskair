@@ -180,6 +180,7 @@ object PerfTelemetry {
     /** YUV/rotation/mirror conversion of one frame, measured on the analysis executor. */
     @Synchronized
     fun recordImageConversion(durationMs: Long) {
+        if (durationMs < 0L) return
         conversionSamples++
         conversionSumMs += durationMs
         if (durationMs > conversionMaxMs) conversionMaxMs = durationMs
@@ -207,6 +208,7 @@ object PerfTelemetry {
 
     @Synchronized
     fun recordAnalyzerDuration(durationMs: Long) {
+        if (durationMs < 0L) return
         analyzerSamples++
         analyzerSumMs += durationMs
         if (durationMs > analyzerMaxMs) analyzerMaxMs = durationMs
@@ -214,6 +216,7 @@ object PerfTelemetry {
 
     @Synchronized
     fun recordHandInference(durationMs: Long, nowMs: Long = -1L) {
+        if (durationMs < 0L) return
         handInferSamples++
         handInferSumMs += durationMs
         if (durationMs > handInferMaxMs) handInferMaxMs = durationMs
@@ -232,6 +235,7 @@ object PerfTelemetry {
 
     @Synchronized
     fun recordFaceInference(durationMs: Long, nowMs: Long = -1L) {
+        if (durationMs < 0L) return
         faceInferSamples++
         faceInferSumMs += durationMs
         if (durationMs > faceInferMaxMs) faceInferMaxMs = durationMs
@@ -307,9 +311,18 @@ object PerfTelemetry {
     }
 
     @Synchronized
-    fun recordPipelineException(stage: String, exceptionType: String) {
+    fun recordPipelineException(stage: String, exceptionType: String, nowMs: Long = -1L) {
         pipelineExceptions++
-        addEvent("pipeline-error:$stage:$exceptionType", System.currentTimeMillis())
+        val ts = if (nowMs >= 0L) nowMs else System.nanoTime() / 1_000_000L
+        addEvent("pipeline-error:$stage:$exceptionType", ts)
+    }
+
+    /** Clears inter-frame interval baselines on pause so resume never records a giant idle gap. */
+    @Synchronized
+    fun onTrackingPaused() {
+        lastFrameAtMs = -1L
+        lastHandResultAtMs = -1L
+        lastFaceResultAtMs = -1L
     }
 
     @Synchronized
@@ -459,16 +472,16 @@ object PerfTelemetry {
      * Callers invoke this from low-frequency paths (e.g. the frame watchdog),
      * never per frame.
      */
-    @Synchronized
     fun maybeLogSummary(nowMs: Long): Boolean {
-        if (!enableLogging) return false
-        val last = lastSummaryAtMs
-        if (last != null && nowMs - last < LOG_INTERVAL_MS) return false
-        lastSummaryAtMs = nowMs
-        val s = snapshot()
-        loggingSink(
-            "perf: frames=${s.framesProcessed} drop(throttle=${s.framesDroppedThrottle}," +
-                "noTracker=${s.framesDroppedNoTracker}) fps(actual=${"%.1f".format(s.actualFps)}," +
+        val summary: String
+        synchronized(this) {
+            if (!enableLogging) return false
+            val last = lastSummaryAtMs
+            if (last != null && nowMs - last < LOG_INTERVAL_MS) return false
+            lastSummaryAtMs = nowMs
+            val s = snapshot()
+            summary = "perf: frames=${s.framesProcessed} drop(throttle=${s.framesDroppedThrottle}," +
+                "noTracker=${s.framesDroppedNoTracker}) fps(actual=${String.format(java.util.Locale.US, "%.1f", s.actualFps)}," +
                 "cfg=${s.configuredFps}) interval(p50=${s.intervalP50Ms}ms,p95=${s.intervalP95Ms}ms," +
                 "max=${s.intervalMaxMs}ms) analyzer(avg=${s.analyzerAvgMs}ms,max=${s.analyzerMaxMs}ms)" +
                 " hand(avg=${s.handInferAvgMs}ms,max=${s.handInferMaxMs}ms)" +
@@ -481,16 +494,17 @@ object PerfTelemetry {
                 "restarts=${s.cameraRestarts},ownership=${s.frameOwnershipViolations}," +
                 "exceptions=${s.pipelineExceptions}) resultAge(hand=${s.handResultAgeP50Ms}/" +
                 "${s.handResultAgeP95Ms}/${s.handResultAgeP99Ms},face=${s.faceResultAgeP50Ms}/" +
-                "${s.faceResultAgeP95Ms}/${s.faceResultAgeP99Ms})",
-        )
-        // Reset the accumulators so each window is fresh; the event ring and
-        // cumulative counters stay.
-        analyzerSamples = 0; analyzerSumMs = 0; analyzerMaxMs = 0
-        handInferSamples = 0; handInferSumMs = 0; handInferMaxMs = 0
-        faceInferSamples = 0; faceInferSumMs = 0; faceInferMaxMs = 0
-        conversionSamples = 0; conversionSumMs = 0; conversionMaxMs = 0
-        framesDroppedThrottle = 0; framesDroppedNoTracker = 0; framesDroppedBackpressure = 0
-        framesDroppedConversion = 0
+                "${s.faceResultAgeP95Ms}/${s.faceResultAgeP99Ms})"
+            // Reset the accumulators so each window is fresh; the event ring and
+            // cumulative counters stay.
+            analyzerSamples = 0; analyzerSumMs = 0; analyzerMaxMs = 0
+            handInferSamples = 0; handInferSumMs = 0; handInferMaxMs = 0
+            faceInferSamples = 0; faceInferSumMs = 0; faceInferMaxMs = 0
+            conversionSamples = 0; conversionSumMs = 0; conversionMaxMs = 0
+            framesDroppedThrottle = 0; framesDroppedNoTracker = 0; framesDroppedBackpressure = 0
+            framesDroppedConversion = 0
+        }
+        loggingSink(summary)
         return true
     }
 

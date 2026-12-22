@@ -70,7 +70,7 @@ object HeadPoseEstimator {
 
     fun estimate(frame: FaceLandmarkFrame, features: BinocularEyeFeatures): HeadPoseEstimate {
         val geometry = faceGeometry(frame, features) ?: return HeadPoseEstimate.invalid("degenerate face geometry")
-        val matrixPose = frame.facialTransformationMatrix?.let(::extractMatrixRotation)
+        val matrixPose = frame.facialTransformationMatrix?.let { extractMatrixRotation(it, frame.isFrontCameraMirrored) }
 
         if (matrixPose != null) return geometry.toPose(frame, matrixPose, HeadPoseSource.MATRIX)
 
@@ -166,21 +166,18 @@ object HeadPoseEstimator {
         val landmarkY = yOf(index)
         val landmarkZ = zOf(index)
         if (!landmarkX.isFinite() || !landmarkY.isFinite() || !landmarkZ.isFinite()) return null
-        // MediaPipe z is face-relative and width-normalized; place it in the
-        // same scale basis as aspect-correct tracker x/y before 3D geometry use.
-        // Fix (A5 wiring + tests): x is first flipped into the canonical
-        // unmirrored person view, matching EyeFeatureExtractor, so mirrored and
-        // unmirrored frames produce identical geometry.
+        // MediaPipe z increases INTO the screen (away from the viewer); negate so the
+        // canonical person view has +x viewer-right, +y down, +z toward the viewer.
         val x = if (isFrontCameraMirrored) 1f - landmarkX else landmarkX
         return Point3(
             x * trackerWidthPx,
             landmarkY * trackerHeightPx,
-            landmarkZ * trackerWidthPx,
+            -landmarkZ * trackerWidthPx,
         )
     }
 
     /** Validate and decompose a 4x4 column-major rotation block without trusting it blindly. */
-    private fun extractMatrixRotation(values: FloatArray): RotationEstimate? {
+    private fun extractMatrixRotation(values: FloatArray, isMirrored: Boolean): RotationEstimate? {
         if (values.size != 16 || values.any { !it.isFinite() }) return null
 
         val c0 = Point3(values[0], values[1], values[2])
@@ -202,16 +199,25 @@ object HeadPoseEstimator {
         val determinant = dot3(r0, cross3(r1, r2))
         if (!determinant.isFinite() || determinant <= 0.90f) return null
 
-        // ZYX Euler decomposition: R = Rz(roll) * Ry(yaw) * Rx(pitch).
-        // Fix (dead-code bug): the decomposition must read the ROW elements of R.
-        // With column-major storage the row-major element m_rc lives at
-        // values[c*4 + r], so m20 = values[2], m21 = values[6], m22 = values[10],
-        // m10 = values[1], m00 = values[0]. (The old code decomposed the columns
-        // with ad-hoc signs, which returned -yaw/interchanged angles.)
-        // yaw = asin(-m20), pitch = atan2(m21, m22), roll = atan2(m10, m00).
-        val yaw = Math.toDegrees(asin((-values[2]).coerceIn(-1f, 1f).toDouble())).toFloat()
-        val pitch = Math.toDegrees(atan2(values[6].toDouble(), values[10].toDouble())).toFloat()
-        val roll = Math.toDegrees(atan2(values[1].toDouble(), values[0].toDouble())).toFloat()
+        // ZYX Euler decomposition on the normalized orthonormal columns:
+        // m20 = r0.z, m21 = r1.z, m22 = r2.z, m10 = r0.y, m00 = r0.x.
+        val sinYaw = (-r0.z).coerceIn(-1f, 1f).toDouble()
+        var yaw = Math.toDegrees(asin(sinYaw)).toFloat()
+        val pitch: Float
+        var roll: Float
+        if (abs(sinYaw) < 0.9999) {
+            pitch = Math.toDegrees(atan2(r1.z.toDouble(), r2.z.toDouble())).toFloat()
+            roll = Math.toDegrees(atan2(r0.y.toDouble(), r0.x.toDouble())).toFloat()
+        } else {
+            // Gimbal lock fallback: fix roll = 0 and solve pitch from orthogonal elements.
+            roll = 0f
+            pitch = Math.toDegrees(atan2((-r2.y).toDouble(), r1.y.toDouble())).toFloat()
+        }
+        // Unmirror yaw and roll when MediaPipe ran on a horizontally mirrored selfie frame.
+        if (isMirrored) {
+            yaw = -yaw
+            roll = -roll
+        }
         if (!yaw.isFinite() || !pitch.isFinite() || !roll.isFinite()) return null
         return RotationEstimate(yaw, pitch, roll, 0.98f)
     }
@@ -224,15 +230,12 @@ object HeadPoseEstimator {
         val forward = normalize3(cross3(right, upOrtho)) ?: return null
         if (abs(forward.z) < 0.20f) return null
 
-        // Coordinates here are the canonical unmirrored person view
-        // (x: image right, y: down, z: toward the viewer), so the neutral axes
-        // are right = (-1, 0, 0), up = (0, -1, 0), forward = (0, 0, 1).
-        // Fix (dead-code bug): the old formulas measured roll from +x and yaw/
-        // pitch against -z, which turned every neutral face into yaw = pitch =
-        // roll = 180° and made the fallback permanently fail its ±70° gate.
-        val roll = Math.toDegrees(atan2(right.y.toDouble(), (-right.x).toDouble())).toFloat()
+        // Canonical unmirrored person view: +x = viewer right, +y = down, +z = toward viewer.
+        // Neutral axes: right = (-1, 0, 0), up = (0, -1, 0), forward = (0, 0, 1).
+        // CW head tilt (+roll) moves rightEye up (-y) and leftEye down (+y), so right.y < 0.
+        val roll = Math.toDegrees(atan2((-right.y).toDouble(), (-right.x).toDouble())).toFloat()
         val yaw = Math.toDegrees(atan2(forward.x.toDouble(), forward.z.toDouble())).toFloat()
-        val pitch = Math.toDegrees(atan2(forward.y.toDouble(), forward.z.toDouble())).toFloat()
+        val pitch = Math.toDegrees(atan2(forward.y.toDouble(), hypot(forward.x.toDouble(), forward.z.toDouble()))).toFloat()
         if (!roll.isFinite() || !yaw.isFinite() || !pitch.isFinite()) return null
         if (abs(yaw) > MAX_FALLBACK_YAW_DEG || abs(pitch) > MAX_FALLBACK_PITCH_DEG) return null
         return RotationEstimate(yaw, pitch, roll, 0.75f)
@@ -248,7 +251,12 @@ object HeadPoseEstimator {
     private fun Point3.isFinite(): Boolean = x.isFinite() && y.isFinite() && z.isFinite()
 
     private fun distance3(a: Point3, b: Point3): Float = norm3(a - b)
-    private fun norm3(a: Point3): Float = sqrt((a.x * a.x + a.y * a.y + a.z * a.z).toDouble()).toFloat()
+    private fun norm3(a: Point3): Float {
+        val x = a.x.toDouble()
+        val y = a.y.toDouble()
+        val z = a.z.toDouble()
+        return sqrt(x * x + y * y + z * z).toFloat()
+    }
     private fun dot3(a: Point3, b: Point3): Float = a.x * b.x + a.y * b.y + a.z * b.z
     private fun cross3(a: Point3, b: Point3): Point3 = Point3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
 

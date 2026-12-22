@@ -76,7 +76,7 @@ data class UserPreferences(
     // calibration model. Empty string = not calibrated. Takes priority over
     // [gazeCalibration] when present and loadable.
     val personalizedGazeCalibration: String = "",
-    // Zero-latency cursor motion profile (INSTANT default for zero-lag live response).
+    // Adaptive cursor motion profile (BALANCED default for smooth, responsive control).
     val cursorResponseProfile: CursorResponseProfile = CursorResponseProfile.BALANCED,
     // Auto GPU hardware acceleration with safe CPU fallback.
     val gpuAccelerationEnabled: Boolean = false,

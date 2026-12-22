@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -42,10 +44,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,16 +62,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aircontrol.BuildConfig
 import com.aircontrol.R
 import com.aircontrol.ui.Dimens
 import com.aircontrol.gesture.model.GestureEngineState
 import com.aircontrol.gesture.model.Pose
 import com.aircontrol.ui.components.BiometricHandHud
-import com.aircontrol.ui.theme.ElectricBlue
-import com.aircontrol.ui.theme.ErrorRed
-import com.aircontrol.ui.theme.SuccessGreen
-import com.aircontrol.ui.theme.TextSecondary
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -77,10 +76,12 @@ fun CalibrationScreen(
     onNavigateBack: () -> Unit,
     viewModel: CalibrationViewModel = hiltViewModel(),
 ) {
-    val uiState by viewModel.uiState.collectAsState()
-    val engineState by viewModel.engineState.collectAsState()
-    val currentPose by viewModel.currentPose.collectAsState()
-    val pinchProximity by viewModel.pinchProximity.collectAsState()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val preferences by viewModel.userPreferences.collectAsStateWithLifecycle()
+    val engineState by viewModel.engineState.collectAsStateWithLifecycle()
+    val currentPose by viewModel.currentPose.collectAsStateWithLifecycle()
+    val pinchProximity by viewModel.pinchProximity.collectAsStateWithLifecycle()
+    val reducedMotion = preferences.reducedMotion
 
     Scaffold(
         topBar = {
@@ -104,7 +105,10 @@ fun CalibrationScreen(
                 actions = {
                     if (uiState.step != CalibrationStep.COMPLETE) {
                         TextButton(onClick = { viewModel.skipCalibration(); onNavigateBack() }) {
-                            Text(stringResource(R.string.calibration_skip), color = TextSecondary)
+                            Text(
+                                stringResource(R.string.calibration_skip),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                     }
                 },
@@ -121,6 +125,7 @@ fun CalibrationScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .padding(horizontal = Dimens.paddingLarge)
+                .verticalScroll(rememberScrollState())
                 .animateContentSize(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -139,6 +144,7 @@ fun CalibrationScreen(
             ) { step ->
                 when (step) {
                     CalibrationStep.INTRO -> IntroStep(
+                        reducedMotion = reducedMotion,
                         onStart = { viewModel.startCalibration() },
                         onSkip = { viewModel.skipCalibration(); onNavigateBack() },
                     )
@@ -148,6 +154,7 @@ fun CalibrationScreen(
                         engineState = engineState,
                         currentPose = currentPose,
                         pinchProximity = pinchProximity,
+                        reducedMotion = reducedMotion,
                         onProceed = { viewModel.proceedFromPalmDetect() },
                     )
                     CalibrationStep.MEASURING -> MeasuringStep(
@@ -157,6 +164,7 @@ fun CalibrationScreen(
                         engineState = engineState,
                         currentPose = currentPose,
                         pinchProximity = pinchProximity,
+                        reducedMotion = reducedMotion,
                     )
                     CalibrationStep.TEST_GESTURES -> TestGesturesStep(
                         completed = uiState.testGesturesCompleted,
@@ -168,6 +176,7 @@ fun CalibrationScreen(
                         engineState = engineState,
                         currentPose = currentPose,
                         pinchProximity = pinchProximity,
+                        reducedMotion = reducedMotion,
                         onSimulateGesture = { viewModel.onTestGestureRecognized(it) },
                         onComplete = { viewModel.completeCalibration() },
                     )
@@ -182,24 +191,21 @@ fun CalibrationScreen(
 }
 
 @Composable
-private fun TextButton(onClick: () -> Unit, content: @Composable () -> Unit) {
-    OutlinedButton(onClick = onClick) { content() }
-}
-
-@Composable
 private fun CalibrationStepIndicator(
     currentStep: CalibrationStep,
     modifier: Modifier = Modifier,
 ) {
     val steps = CalibrationStep.entries
     val currentIndex = steps.indexOf(currentStep)
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val successColor = MaterialTheme.colorScheme.secondary
 
     Row(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        steps.forEachIndexed { index, step ->
+        steps.forEachIndexed { index, _ ->
             val isActive = index == currentIndex
             val isCompleted = index < currentIndex
 
@@ -211,8 +217,8 @@ private fun CalibrationStepIndicator(
                 Canvas(modifier = Modifier.matchParentSize()) {
                     drawCircle(
                         color = when {
-                            isCompleted -> SuccessGreen
-                            isActive -> ElectricBlue
+                            isCompleted -> successColor
+                            isActive -> primaryColor
                             else -> Color.Gray.copy(alpha = 0.3f)
                         },
                         radius = if (isActive) size.minDimension * 0.5f else size.minDimension * 0.35f,
@@ -228,6 +234,7 @@ private fun CalibrationStepIndicator(
 
 @Composable
 private fun IntroStep(
+    reducedMotion: Boolean,
     onStart: () -> Unit,
     onSkip: () -> Unit,
 ) {
@@ -236,7 +243,7 @@ private fun IntroStep(
         modifier = Modifier.padding(vertical = Dimens.spacing32),
     ) {
         // Hand wave illustration
-        CalibrationHandIllustration()
+        CalibrationHandIllustration(reducedMotion = reducedMotion)
 
         Spacer(modifier = Modifier.height(Dimens.spacing32))
 
@@ -253,7 +260,7 @@ private fun IntroStep(
         Text(
             text = stringResource(R.string.calibration_intro_description),
             style = MaterialTheme.typography.bodyMedium,
-            color = TextSecondary,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
         )
 
@@ -276,7 +283,10 @@ private fun IntroStep(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(Dimens.buttonCornerRadius),
         ) {
-            Text(stringResource(R.string.calibration_skip_for_now), color = TextSecondary)
+            Text(
+                stringResource(R.string.calibration_skip_for_now),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
@@ -288,6 +298,7 @@ private fun PalmDetectStep(
     engineState: GestureEngineState,
     currentPose: Pose,
     pinchProximity: Float,
+    reducedMotion: Boolean,
     onProceed: () -> Unit,
 ) {
     Column(
@@ -301,6 +312,7 @@ private fun PalmDetectStep(
             currentPose = currentPose,
             pinchProximity = pinchProximity,
             hudHeight = 210.dp,
+            reducedMotion = reducedMotion,
         )
 
         Spacer(modifier = Modifier.height(Dimens.spacing24))
@@ -319,7 +331,7 @@ private fun PalmDetectStep(
             Text(
                 text = stringResource(R.string.calibration_position_hand_hint),
                 style = MaterialTheme.typography.bodySmall,
-                color = TextSecondary,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
             )
         }
@@ -334,6 +346,7 @@ private fun MeasuringStep(
     engineState: GestureEngineState,
     currentPose: Pose,
     pinchProximity: Float,
+    reducedMotion: Boolean,
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -355,6 +368,7 @@ private fun MeasuringStep(
             currentPose = currentPose,
             pinchProximity = pinchProximity,
             hudHeight = 170.dp,
+            reducedMotion = reducedMotion,
         )
 
         Spacer(modifier = Modifier.height(Dimens.spacing16))
@@ -369,7 +383,7 @@ private fun MeasuringStep(
                 .fillMaxWidth()
                 .height(8.dp)
                 .semantics { contentDescription = progressCd },
-            color = ElectricBlue,
+            color = MaterialTheme.colorScheme.primary,
             trackColor = MaterialTheme.colorScheme.surfaceVariant,
         )
 
@@ -378,7 +392,7 @@ private fun MeasuringStep(
         Text(
             text = stringResource(R.string.calibration_progress, (progress * 100).toInt()),
             style = MaterialTheme.typography.bodyMedium,
-            color = TextSecondary,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
         if (!handDetected) {
@@ -386,8 +400,8 @@ private fun MeasuringStep(
             Text(
                 text = stringResource(R.string.calibration_hand_lost_hint),
                 style = MaterialTheme.typography.bodySmall,
-                color = ErrorRed,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                color = MaterialTheme.colorScheme.error,
+                textAlign = TextAlign.Center,
             )
         }
 
@@ -396,7 +410,7 @@ private fun MeasuringStep(
         Text(
             text = stringResource(R.string.calibration_measuring_hint),
             style = MaterialTheme.typography.bodySmall,
-            color = TextSecondary,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
@@ -412,9 +426,12 @@ private fun TestGesturesStep(
     engineState: GestureEngineState,
     currentPose: Pose,
     pinchProximity: Float,
+    reducedMotion: Boolean,
     onSimulateGesture: (String) -> Unit,
     onComplete: () -> Unit,
 ) {
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val successColor = MaterialTheme.colorScheme.secondary
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier.padding(vertical = Dimens.spacing16),
@@ -431,7 +448,7 @@ private fun TestGesturesStep(
         Text(
             text = stringResource(R.string.calibration_test_description),
             style = MaterialTheme.typography.bodyMedium,
-            color = TextSecondary,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
         Spacer(modifier = Modifier.height(Dimens.spacing12))
@@ -444,6 +461,7 @@ private fun TestGesturesStep(
             pinchProximity = pinchProximity,
             lastActionLabel = lastGesture,
             hudHeight = 145.dp,
+            reducedMotion = reducedMotion,
         )
 
         Spacer(modifier = Modifier.height(Dimens.spacing16))
@@ -464,8 +482,8 @@ private fun TestGesturesStep(
                     .animateContentSize(),
                 colors = CardDefaults.cardColors(
                     containerColor = when {
-                        isCompleted -> SuccessGreen.copy(alpha = 0.08f)
-                        isCurrent -> ElectricBlue.copy(alpha = 0.08f)
+                        isCompleted -> successColor.copy(alpha = 0.08f)
+                        isCurrent -> primaryColor.copy(alpha = 0.08f)
                         else -> MaterialTheme.colorScheme.surface
                     },
                 ),
@@ -481,14 +499,14 @@ private fun TestGesturesStep(
                         Icon(
                             imageVector = Icons.Default.Check,
                             contentDescription = stringResource(R.string.calibration_completed),
-                            tint = SuccessGreen,
+                            tint = successColor,
                             modifier = Modifier.size(Dimens.iconMedium),
                         )
                     } else if (isCurrent) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(Dimens.iconMedium),
                             strokeWidth = 2.dp,
-                            color = ElectricBlue,
+                            color = primaryColor,
                         )
                     } else {
                         Box(
@@ -512,12 +530,12 @@ private fun TestGesturesStep(
                             text = name,
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Medium,
-                            color = if (isCompleted) SuccessGreen else MaterialTheme.colorScheme.onSurface,
+                            color = if (isCompleted) successColor else MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
                             text = instruction,
                             style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -563,6 +581,7 @@ private fun CompleteStep(
     handSizeMm: Float,
     pinchDistanceMm: Float,
 ) {
+    val successColor = MaterialTheme.colorScheme.secondary
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier.padding(vertical = Dimens.spacing48),
@@ -574,11 +593,11 @@ private fun CompleteStep(
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 drawCircle(
-                    color = SuccessGreen.copy(alpha = 0.15f),
+                    color = successColor.copy(alpha = 0.15f),
                     radius = size.minDimension * 0.5f,
                 )
                 drawCircle(
-                    color = SuccessGreen,
+                    color = successColor,
                     radius = size.minDimension * 0.35f,
                 )
             }
@@ -613,7 +632,11 @@ private fun CompleteStep(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text(stringResource(R.string.calibration_hand_size), style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                    Text(
+                        stringResource(R.string.calibration_hand_size),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     Text(
                         text = stringResource(R.string.calibration_mm_format, handSizeMm),
                         style = MaterialTheme.typography.bodyMedium,
@@ -626,7 +649,11 @@ private fun CompleteStep(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text(stringResource(R.string.calibration_pinch_distance), style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                    Text(
+                        stringResource(R.string.calibration_pinch_distance),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     Text(
                         text = stringResource(R.string.calibration_mm_format, pinchDistanceMm),
                         style = MaterialTheme.typography.bodyMedium,
@@ -642,16 +669,17 @@ private fun CompleteStep(
         Text(
             text = stringResource(R.string.calibration_complete_hint),
             style = MaterialTheme.typography.bodySmall,
-            color = TextSecondary,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
         )
     }
 }
 
 @Composable
-private fun CalibrationHandIllustration() {
+private fun CalibrationHandIllustration(reducedMotion: Boolean = false) {
+    val color = MaterialTheme.colorScheme.primary
     val infiniteTransition = rememberInfiniteTransition(label = "hand_wave")
-    val waveOffset by infiniteTransition.animateFloat(
+    val animatedWaveOffset by infiniteTransition.animateFloat(
         initialValue = -5f,
         targetValue = 5f,
         animationSpec = infiniteRepeatable(
@@ -660,13 +688,13 @@ private fun CalibrationHandIllustration() {
         ),
         label = "wave_offset",
     )
+    val waveOffset = if (reducedMotion) 0f else animatedWaveOffset
 
     Canvas(modifier = Modifier.size(120.dp)) {
         val s = size.minDimension
         val cx = s / 2f
         val cy = s / 2f + waveOffset
         val strokeW = s * 0.04f
-        val color = ElectricBlue
 
         // Simple palm
         val palmW = s * 0.3f
@@ -698,74 +726,5 @@ private fun CalibrationHandIllustration() {
                 cap = StrokeCap.Round,
             )
         }
-    }
-}
-
-@Composable
-private fun PulsingPalmOutline() {
-    val infiniteTransition = rememberInfiniteTransition(label = "palm_pulse")
-    val scale by infiniteTransition.animateFloat(
-        initialValue = 0.9f,
-        targetValue = 1.1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1200, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "palm_scale",
-    )
-
-    Canvas(modifier = Modifier.size(100.dp)) {
-        val s = size.minDimension * scale
-        val cx = center.x
-        val cy = center.y
-        drawCircle(
-            color = ElectricBlue.copy(alpha = 0.15f),
-            radius = s * 0.45f,
-            center = Offset(cx, cy),
-        )
-        drawCircle(
-            color = ElectricBlue.copy(alpha = 0.4f),
-            radius = s * 0.3f,
-            center = Offset(cx, cy),
-            style = Stroke(width = s * 0.03f),
-        )
-    }
-}
-
-@Composable
-private fun HandSkeletonPreview() {
-    Canvas(modifier = Modifier.size(160.dp)) {
-        val s = size.minDimension
-        val cx = s / 2f
-        val cy = s / 2f
-        val strokeW = s * 0.02f
-        val landmarkRadius = s * 0.015f
-        val color = ElectricBlue
-
-        // Simplified skeleton: palm + 5 fingers with 3 joints each
-        val palm = Offset(cx, cy + s * 0.1f)
-
-        // Finger landmarks (tip, dip, pip)
-        val fingerTips = listOf(
-            Offset(cx - s * 0.2f, cy - s * 0.2f), // thumb
-            Offset(cx - s * 0.12f, cy - s * 0.35f), // index
-            Offset(cx, cy - s * 0.38f), // middle
-            Offset(cx + s * 0.12f, cy - s * 0.35f), // ring
-            Offset(cx + s * 0.2f, cy - s * 0.25f), // pinky
-        )
-        val fingerMids = fingerTips.map { Offset(it.x * 0.7f + palm.x * 0.3f, it.y * 0.6f + palm.y * 0.4f) }
-
-        // Draw connections
-        fingerMids.forEach { mid ->
-            drawLine(color, palm, mid, strokeWidth = strokeW, cap = StrokeCap.Round)
-        }
-        fingerTips.forEachIndexed { i, tip ->
-            drawLine(color, fingerMids[i], tip, strokeWidth = strokeW, cap = StrokeCap.Round)
-        }
-
-        // Draw landmarks
-        drawCircle(color, landmarkRadius, palm)
-        fingerMids.forEach { drawCircle(color, landmarkRadius, it) }
-        fingerTips.forEach { drawCircle(SuccessGreen, landmarkRadius * 1.3f, it) }
     }
 }

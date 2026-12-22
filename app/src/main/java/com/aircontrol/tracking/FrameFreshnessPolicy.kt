@@ -1,5 +1,7 @@
 package com.aircontrol.tracking
 
+import java.util.concurrent.atomic.AtomicLong
+
 /**
  * Freshness gate for hand frames consumed off the tracker's SharedFlow.
  *
@@ -19,22 +21,22 @@ package com.aircontrol.tracking
  */
 class FrameFreshnessPolicy(private val maxAgeMs: Long = DEFAULT_MAX_AGE_MS) {
 
-    @Volatile var shedCount: Long = 0L
-        private set
+    private val _shedCount = AtomicLong(0L)
+    val shedCount: Long get() = _shedCount.get()
 
     /** `true` when the frame should be processed, `false` when it is stale. */
     fun accept(frameTimestampMs: Long, isDetected: Boolean, nowMs: Long): Boolean {
         if (!isDetected) return true
         val age = nowMs - frameTimestampMs
         if (age > maxAgeMs) {
-            shedCount++
+            _shedCount.incrementAndGet()
             return false
         }
         return true
     }
 
     fun reset() {
-        shedCount = 0L
+        _shedCount.set(0L)
     }
 
     companion object {

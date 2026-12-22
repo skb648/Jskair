@@ -51,10 +51,24 @@ data class GestureMapConfig(
          * Removes entries that no longer exist in the default set.
          */
         fun migrate(oldConfig: GestureMapConfig): GestureMapConfig {
-            if (oldConfig.schemaVersion >= CURRENT_SCHEMA_VERSION) return oldConfig
-
+            if (oldConfig.schemaVersion > CURRENT_SCHEMA_VERSION) return oldConfig
             val defaults = defaultEntries()
-            val existingByKey = oldConfig.entries.associateBy { it.key }
+            val defaultKeys = defaults.map { it.key }.toSet()
+            val existingByKey = LinkedHashMap<String, GestureMapEntry>(oldConfig.entries.size)
+            var hasDuplicates = false
+            for (entry in oldConfig.entries) {
+                if (existingByKey.containsKey(entry.key)) {
+                    hasDuplicates = true
+                } else {
+                    existingByKey[entry.key] = entry
+                }
+            }
+            if (oldConfig.schemaVersion == CURRENT_SCHEMA_VERSION &&
+                !hasDuplicates &&
+                existingByKey.keys == defaultKeys
+            ) {
+                return oldConfig
+            }
 
             val result = defaults.map { default ->
                 existingByKey[default.key]?.copy(label = default.label) ?: default

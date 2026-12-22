@@ -9,13 +9,17 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -35,16 +39,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.aircontrol.R
 import com.aircontrol.ui.Dimens
-import com.aircontrol.ui.theme.ElectricBlue
-import com.aircontrol.ui.theme.ErrorRed
 
 /**
  * Reusable setting row with a switch toggle.
@@ -69,12 +69,12 @@ fun SettingSwitchRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                // Fix (verified U9): merge label + switch so TalkBack announces
-                // them as one labelled, actionable switch control.
-                .semantics(mergeDescendants = true) {
-                    role = Role.Switch
-                }
-                .clickable { onCheckedChange(!checked) }
+                .heightIn(min = 48.dp)
+                .toggleable(
+                    value = checked,
+                    role = Role.Switch,
+                    onValueChange = onCheckedChange,
+                )
                 .padding(horizontal = Dimens.paddingMedium, vertical = Dimens.paddingSmall),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
@@ -86,7 +86,8 @@ fun SettingSwitchRow(
                 if (icon != null) {
                     Icon(
                         imageVector = icon,
-                        contentDescription = null, // decorative: title Text is label,
+                        contentDescription = null, // decorative: title Text is label
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(Dimens.iconMedium),
                     )
                     Spacer(modifier = Modifier.width(Dimens.spacing12))
@@ -106,14 +107,14 @@ fun SettingSwitchRow(
                     }
                 }
             }
+            Spacer(modifier = Modifier.width(Dimens.spacing12))
             Switch(
                 checked = checked,
-                onCheckedChange = onCheckedChange,
+                onCheckedChange = null, // handled by outer toggleable Row for clean TalkBack semantics
                 colors = SwitchDefaults.colors(
-                    checkedTrackColor = ElectricBlue,
+                    checkedTrackColor = MaterialTheme.colorScheme.primary,
                     checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                 ),
-                modifier = Modifier,
             )
         }
     }
@@ -133,6 +134,7 @@ fun SettingSliderCard(
     steps: Int = 0,
     onValueChangeFinished: (() -> Unit)? = null,
 ) {
+    val accent = MaterialTheme.colorScheme.primary
     Card(
         modifier = modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(
@@ -152,14 +154,18 @@ fun SettingSliderCard(
                     text = title,
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
+                Spacer(modifier = Modifier.width(Dimens.spacing8))
                 Text(
                     text = valueLabel,
                     style = MaterialTheme.typography.labelLarge,
-                    color = ElectricBlue,
+                    color = accent,
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
-                        .background(ElectricBlue.copy(alpha = 0.12f))
+                        .background(accent.copy(alpha = 0.12f))
                         .padding(horizontal = 12.dp, vertical = 4.dp),
                 )
             }
@@ -179,7 +185,7 @@ fun SettingSliderCard(
 /**
  * Segmented button group for choosing among a small set of options.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun <T> SegmentedButtonGroup(
     options: List<T>,
@@ -188,9 +194,11 @@ fun <T> SegmentedButtonGroup(
     labelMapper: @Composable (T) -> String,
     modifier: Modifier = Modifier,
 ) {
-    Row(
+    val accent = MaterialTheme.colorScheme.primary
+    FlowRow(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(Dimens.spacing8),
+        verticalArrangement = Arrangement.spacedBy(Dimens.spacing4),
     ) {
         options.forEach { option ->
             FilterChip(
@@ -211,8 +219,9 @@ fun <T> SegmentedButtonGroup(
                     }
                 },
                 colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = ElectricBlue.copy(alpha = 0.2f),
-                    selectedLabelColor = ElectricBlue,
+                    selectedContainerColor = accent.copy(alpha = 0.18f),
+                    selectedLabelColor = accent,
+                    selectedLeadingIconColor = accent,
                 ),
             )
         }
@@ -222,6 +231,7 @@ fun <T> SegmentedButtonGroup(
 /**
  * Permission warning card with fix action.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PermissionWarningCard(
     title: String,
@@ -230,12 +240,13 @@ fun PermissionWarningCard(
     onReRunOnboarding: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val errorColor = MaterialTheme.colorScheme.error
     Card(
         modifier = modifier
             .fillMaxWidth()
             .animateContentSize(),
         colors = CardDefaults.cardColors(
-            containerColor = ErrorRed.copy(alpha = 0.12f),
+            containerColor = errorColor.copy(alpha = 0.12f),
         ),
         shape = RoundedCornerShape(Dimens.cardCornerRadius),
     ) {
@@ -249,13 +260,13 @@ fun PermissionWarningCard(
                     modifier = Modifier
                         .size(8.dp)
                         .clip(CircleShape)
-                        .background(ErrorRed),
+                        .background(errorColor),
                 )
                 Spacer(modifier = Modifier.width(Dimens.spacing8))
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleMedium,
-                    color = ErrorRed,
+                    color = errorColor,
                 )
             }
             Spacer(modifier = Modifier.height(Dimens.spacing4))
@@ -265,15 +276,16 @@ fun PermissionWarningCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(modifier = Modifier.height(Dimens.spacing12))
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(Dimens.spacing8),
+                verticalArrangement = Arrangement.spacedBy(Dimens.spacing8),
             ) {
                 androidx.compose.material3.OutlinedButton(
                     onClick = onFixClick,
                     shape = RoundedCornerShape(Dimens.buttonCornerRadius),
                     colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(
-                        contentColor = ErrorRed,
+                        contentColor = errorColor,
                     ),
                 ) {
                     Text(text = stringResource(R.string.home_warning_fix_button))

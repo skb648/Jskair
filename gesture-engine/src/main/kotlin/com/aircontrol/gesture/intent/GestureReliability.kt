@@ -1,6 +1,5 @@
 package com.aircontrol.gesture.intent
 
-import kotlin.math.abs
 import kotlin.math.sqrt
 
 /**
@@ -19,7 +18,7 @@ class GestureReliability(
         require(pinchStartHoldMs >= 0)
         require(pinchReleaseHoldMs >= 0)
         require(doubleClickWindowMs > 0)
-        require(doubleClickMaxDistance > 0f)
+        require(doubleClickMaxDistance.isFinite() && doubleClickMaxDistance > 0f)
         require(swipeSuppressionAfterPinchMs >= 0)
     }
 
@@ -29,6 +28,7 @@ class GestureReliability(
     private var lastClickMs = Long.MIN_VALUE
     private var lastClickX = Float.NaN
     private var lastClickY = Float.NaN
+    private var lastWasDoubleClick = false
 
     fun reset() {
         pinchCandidateSinceMs = Long.MIN_VALUE
@@ -37,10 +37,11 @@ class GestureReliability(
         lastClickMs = Long.MIN_VALUE
         lastClickX = Float.NaN
         lastClickY = Float.NaN
+        lastWasDoubleClick = false
     }
 
     fun pinchStartStable(distanceRatio: Float, threshold: Float, timestampMs: Long): Boolean {
-        if (distanceRatio >= threshold) {
+        if (!distanceRatio.isFinite() || !threshold.isFinite() || distanceRatio >= threshold) {
             pinchCandidateSinceMs = Long.MIN_VALUE
             return false
         }
@@ -49,7 +50,7 @@ class GestureReliability(
     }
 
     fun pinchReleaseStable(distanceRatio: Float, threshold: Float, timestampMs: Long): Boolean {
-        if (distanceRatio <= threshold) {
+        if (!distanceRatio.isFinite() || !threshold.isFinite() || distanceRatio <= threshold) {
             pinchReleaseSinceMs = Long.MIN_VALUE
             return false
         }
@@ -63,15 +64,18 @@ class GestureReliability(
 
     fun shouldSuppressSwipe(timestampMs: Long): Boolean =
         lastPinchEndMs != Long.MIN_VALUE &&
-            timestampMs - lastPinchEndMs < swipeSuppressionAfterPinchMs
+            timestampMs - lastPinchEndMs in 0L until swipeSuppressionAfterPinchMs
 
     fun registerClick(timestampMs: Long, x: Float, y: Float): Boolean {
-        val doubleClick = lastClickMs != Long.MIN_VALUE &&
+        if (!x.isFinite() || !y.isFinite()) return false
+        val doubleClick = !lastWasDoubleClick &&
+            lastClickMs != Long.MIN_VALUE &&
             timestampMs - lastClickMs in 1L..doubleClickWindowMs &&
             distance(x, y, lastClickX, lastClickY) <= doubleClickMaxDistance
         lastClickMs = timestampMs
         lastClickX = x.coerceIn(0f, 1f)
         lastClickY = y.coerceIn(0f, 1f)
+        lastWasDoubleClick = doubleClick
         return doubleClick
     }
 

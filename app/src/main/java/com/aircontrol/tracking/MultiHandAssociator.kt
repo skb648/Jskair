@@ -80,6 +80,8 @@ class MultiHandAssociator {
             // Monotonic clock reset or new session
             activeTracks.clear()
             primaryTrackId = null
+            lastPrimaryWristX = -1f
+            lastPrimaryWristY = -1f
         }
         lastFrameTimestampMs = timestampMs
 
@@ -111,6 +113,8 @@ class MultiHandAssociator {
 
         if (deduplicated.isEmpty()) {
             primaryTrackId = null
+            lastPrimaryWristX = -1f
+            lastPrimaryWristY = -1f
             return HandFrame(
                 landmarks = emptyList(),
                 handedness = Handedness.UNKNOWN,
@@ -136,7 +140,7 @@ class MultiHandAssociator {
             val det = deduplicated[detIdx]
             val matchedTrack = assignment.detectionToTrack[detIdx]
             val resolvedTrack = if (matchedTrack != null) {
-                updateExistingTrack(matchedTrack, det, timestampMs, deduplicated.size, crossingAmbiguous)
+                updateExistingTrack(matchedTrack, det, timestampMs, deduplicated.size, crossingAmbiguous, aspect)
             } else {
                 createNewTrack(det, timestampMs)
             }
@@ -159,7 +163,7 @@ class MultiHandAssociator {
 
         // If 2 hands are present and not crossing-ambiguous, but one had UNKNOWN or collided handedness
         // while the other has high-confidence LEFT/RIGHT, disambiguate only if spatially separated.
-        val finalHands = resolveDualHandednessLabels(trackedHands)
+        val finalHands = resolveDualHandednessLabels(trackedHands, aspect)
 
         // Select primary hand according to preferredHand + temporal ownership continuity
         val eligibleForPrimary = finalHands.filter { hand ->
@@ -176,7 +180,7 @@ class MultiHandAssociator {
         } else {
             null
         }
-        val selectedPrimary = continuityFallback ?: selectPrimaryHand(eligibleForPrimary)
+        val selectedPrimary = continuityFallback ?: selectPrimaryHand(eligibleForPrimary, aspect)
         if (selectedPrimary != null) {
             primaryTrackId = selectedPrimary.trackId
             val wrist = selectedPrimary.landmarks[0]
@@ -196,7 +200,7 @@ class MultiHandAssociator {
         )
     }
 
-    private fun selectPrimaryHand(eligible: List<TrackedHand>): TrackedHand? {
+    private fun selectPrimaryHand(eligible: List<TrackedHand>, aspect: Float): TrackedHand? {
         if (eligible.isEmpty()) return null
         if (eligible.size == 1) return eligible[0]
 
@@ -210,7 +214,7 @@ class MultiHandAssociator {
         if (lastPrimaryWristX >= 0f && lastPrimaryWristY >= 0f) {
             return eligible.minByOrNull { hand ->
                 val wrist = hand.landmarks[0]
-                val dx = wrist.x - lastPrimaryWristX
+                val dx = (wrist.x - lastPrimaryWristX) * aspect
                 val dy = wrist.y - lastPrimaryWristY
                 dx * dx + dy * dy
             }
@@ -307,8 +311,11 @@ class MultiHandAssociator {
         val wristDist = hypot((det.wristX - track.wristX) * aspect, det.wristY - track.wristY)
         val posDist = 0.65f * palmDist + 0.35f * wristDist
 
+        if (!posDist.isFinite() || !det.palmScale.isFinite()) {
+            return REJECTED_ASSOCIATION_COST
+        }
         if (posDist > MAX_SPATIAL_JUMP) {
-            return Float.MAX_VALUE / 4f
+            return REJECTED_ASSOCIATION_COST
         }
 
         val scaleDiff = abs(det.palmScale - track.palmScale) * 0.35f
@@ -327,19 +334,21 @@ class MultiHandAssociator {
         timestampMs: Long,
         numDetections: Int,
         crossingAmbiguous: Boolean,
+        aspect: Float,
     ): TrackState {
-        val dtMs = (timestampMs - track.lastSeenTimestampMs).coerceAtLeast(1L)
-        if (!crossingAmbiguous && dtMs <= 150L) {
-            val instVx = (det.palmX - track.palmX) / (dtMs / 1000f)
-            val instVy = (det.palmY - track.palmY) / (dtMs / 1000f)
+        val rawDtMs = timestampMs - track.lastSeenTimestampMs
+        if (!crossingAmbiguous && rawDtMs in 1L..150L) {
+            val dtSec = rawDtMs / 1000f
+            val instVx = ((det.palmX - track.palmX) / dtSec).coerceIn(-MAX_TRACK_VELOCITY, MAX_TRACK_VELOCITY)
+            val instVy = ((det.palmY - track.palmY) / dtSec).coerceIn(-MAX_TRACK_VELOCITY, MAX_TRACK_VELOCITY)
             track.vx = 0.5f * track.vx + 0.5f * instVx
             track.vy = 0.5f * track.vy + 0.5f * instVy
-        } else {
+        } else if (crossingAmbiguous || rawDtMs > 150L) {
             track.vx = 0f
             track.vy = 0f
         }
 
-        val posDist = hypot(det.palmX - track.palmX, det.palmY - track.palmY)
+        val posDist = hypot((det.palmX - track.palmX) * aspect, det.palmY - track.palmY)
         val incomingHandedness = det.raw.handedness
         if (incomingHandedness != Handedness.UNKNOWN) {
             if (track.canonicalHandedness == Handedness.UNKNOWN) {
@@ -349,7 +358,7 @@ class MultiHandAssociator {
                 track.handednessStability = (track.handednessStability + 1).coerceAtMost(10)
             } else {
                 // Handedness label flipped relative to established track.
-                // Require at least 2 consecutive opposing frames when a single hand stays in place.
+                // New tracks start at stability=2, so a stationary single hand resists a 1-frame flip.
                 val stationarySingleHand = numDetections == 1 && posDist < SINGLE_HAND_FLIP_TOLERANCE_DIST
                 if (stationarySingleHand) {
                     track.handednessStability--
@@ -414,7 +423,7 @@ class MultiHandAssociator {
         return minOf(palmDist, wristDist) < CROSSING_AMBIGUITY_DISTANCE
     }
 
-    private fun resolveDualHandednessLabels(hands: List<TrackedHand>): List<TrackedHand> {
+    private fun resolveDualHandednessLabels(hands: List<TrackedHand>, aspect: Float): List<TrackedHand> {
         if (hands.size != 2) return hands
         val h0 = hands[0]
         val h1 = hands[1]
@@ -427,10 +436,10 @@ class MultiHandAssociator {
         // and right hands remain distinctly addressable when clearly separated.
         val wrist0 = h0.landmarks[0]
         val wrist1 = h1.landmarks[0]
-        val separated = hypot(wrist0.x - wrist1.x, wrist0.y - wrist1.y) >= MIN_DUAL_SEPARATION_FOR_COMPLEMENT
+        val separated = hypot((wrist0.x - wrist1.x) * aspect, wrist0.y - wrist1.y) >= MIN_DUAL_SEPARATION_FOR_COMPLEMENT
         if (!separated) return hands
 
-        return if (h0.confidence >= h1.handednessConfidenceOrZero()) {
+        return if (h0.handednessConfidenceOrZero() >= h1.handednessConfidenceOrZero()) {
             val primaryLabel = if (h0.handedness != Handedness.UNKNOWN) h0.handedness else Handedness.RIGHT
             val secondaryLabel = if (primaryLabel == Handedness.LEFT) Handedness.RIGHT else Handedness.LEFT
             listOf(h0.copy(handedness = primaryLabel), h1.copy(handedness = secondaryLabel))
@@ -473,7 +482,7 @@ class MultiHandAssociator {
         val palmX = (wrist.x + indexMcp.x + middleMcp.x + ringMcp.x + pinkyMcp.x) / 5f
         val palmY = (wrist.y + indexMcp.y + middleMcp.y + ringMcp.y + pinkyMcp.y) / 5f
         val palmScale = hypot((middleMcp.x - wrist.x) * aspect, middleMcp.y - wrist.y)
-        val quality = HandFrame.computeLandmarkQuality(lms)
+        val quality = HandFrame.computeLandmarkQuality(lms, aspect)
         return EnrichedDetection(
             raw = det,
             palmX = palmX,
@@ -490,6 +499,8 @@ class MultiHandAssociator {
         private const val MAX_TRACK_GAP_MS = 500L
         private const val MAX_SPATIAL_JUMP = 0.42f
         private const val MAX_ASSOCIATION_COST = 0.55f
+        private const val REJECTED_ASSOCIATION_COST = MAX_ASSOCIATION_COST + 0.10f
+        private const val MAX_TRACK_VELOCITY = 5f
         private const val SINGLE_HAND_FLIP_TOLERANCE_DIST = 0.11f
         private const val DUPLICATE_HAND_DISTANCE = 0.045f
         private const val CROSSING_AMBIGUITY_DISTANCE = 0.10f

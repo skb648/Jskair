@@ -38,6 +38,7 @@ data class GazeSmoothingSnapshot(
 class GazeSmoothingMetrics {
 
     private var sampleCount = 0L
+    private var velocitySampleCount = 0L
     private var lossCount = 0L
     private var reacquisitionCount = 0L
     private var saccadeCount = 0L
@@ -69,26 +70,34 @@ class GazeSmoothingMetrics {
 
     /** A detected raw-gaze sample (raw + filtered, both normalized [0,1]). */
     fun onSample(rawX: Float, rawY: Float, filteredX: Float, filteredY: Float, timestampMs: Long) {
-        if (lastTimestampMs != Long.MIN_VALUE && timestampMs > lastTimestampMs) {
+        if (!rawX.isFinite() || !rawY.isFinite() || !filteredX.isFinite() || !filteredY.isFinite()) return
+        if (lastTimestampMs != Long.MIN_VALUE && timestampMs <= lastTimestampMs) return
+
+        if (lastTimestampMs != Long.MIN_VALUE) {
             val dtSec = (timestampMs - lastTimestampMs).toFloat() / 1000f
             if (dtSec > 0f) {
                 val rawVelocity = hypot(rawX - lastRawX, rawY - lastRawY) / dtSec
-                lastRawVelocity = rawVelocity
-                rawVelocityAccum += rawVelocity
-                if (rawVelocity > maxRawVelocity) maxRawVelocity = rawVelocity
-                if (rawVelocity >= SACCADE_VELOCITY_NORM_PER_SEC) saccadeCount++
+                if (rawVelocity.isFinite()) {
+                    lastRawVelocity = rawVelocity
+                    rawVelocityAccum += rawVelocity
+                    velocitySampleCount++
+                    if (rawVelocity > maxRawVelocity) maxRawVelocity = rawVelocity
+                    if (rawVelocity >= SACCADE_VELOCITY_NORM_PER_SEC) saccadeCount++
 
-                // Micro-jitter magnitude while the raw gaze is basically still.
-                if (rawVelocity < STILL_RAW_VELOCITY_NORM_PER_SEC) {
-                    val filteredDelta = hypot(filteredX - lastFilteredX, filteredY - lastFilteredY)
-                    if (filteredDelta > restJitterMax) restJitterMax = filteredDelta
+                    // Micro-jitter magnitude while the raw gaze is basically still.
+                    if (rawVelocity < STILL_RAW_VELOCITY_NORM_PER_SEC) {
+                        val filteredDelta = hypot(filteredX - lastFilteredX, filteredY - lastFilteredY)
+                        if (filteredDelta.isFinite() && filteredDelta > restJitterMax) restJitterMax = filteredDelta
+                    }
                 }
             }
         }
 
         val rawToFiltered = hypot(rawX - filteredX, rawY - filteredY)
-        rawToFilteredAccum += rawToFiltered
-        if (rawToFiltered > maxRawToFiltered) maxRawToFiltered = rawToFiltered
+        if (rawToFiltered.isFinite()) {
+            rawToFilteredAccum += rawToFiltered
+            if (rawToFiltered > maxRawToFiltered) maxRawToFiltered = rawToFiltered
+        }
 
         lastRawX = rawX
         lastRawY = rawY
@@ -102,36 +111,42 @@ class GazeSmoothingMetrics {
         // the cursor reappears.
         if (pendingReacquisition && sampleCount > 1) {
             pendingReacquisition = false
-            lastReacquisitionDisplacement = hypot(
+            val reacquire = hypot(
                 filteredX - filteredBeforeLossX,
                 filteredY - filteredBeforeLossY,
             )
+            if (reacquire.isFinite()) lastReacquisitionDisplacement = reacquire
         }
     }
 
     /** The face/eyes left the frame (the cursor stopped being updated). */
     fun onTrackingLost(filteredX: Float, filteredY: Float) {
         lossCount++
-        filteredBeforeLossX = filteredX
-        filteredBeforeLossY = filteredY
+        if (filteredX.isFinite() && filteredY.isFinite()) {
+            filteredBeforeLossX = filteredX
+            filteredBeforeLossY = filteredY
+        }
+        lastTimestampMs = Long.MIN_VALUE
         pendingReacquisition = true
     }
 
     /** The face came back and the cursor will be re-positioned. */
     fun onReacquired() {
         reacquisitionCount++
+        lastTimestampMs = Long.MIN_VALUE
         // The displacement is measured on the first onSample after the loss.
     }
 
     fun snapshot(): GazeSmoothingSnapshot {
         val n = sampleCount
+        val vn = velocitySampleCount
         return GazeSmoothingSnapshot(
             sampleCount = n,
             lossCount = lossCount,
             reacquisitionCount = reacquisitionCount,
             saccadeCount = saccadeCount,
             lastRawVelocityNormPerSec = lastRawVelocity,
-            avgRawVelocityNormPerSec = if (n == 0L) 0f else (rawVelocityAccum / n).toFloat(),
+            avgRawVelocityNormPerSec = if (vn == 0L) 0f else (rawVelocityAccum / vn).toFloat(),
             maxRawVelocityNormPerSec = maxRawVelocity,
             meanRawToFilteredDisplacement = if (n == 0L) 0f else (rawToFilteredAccum / n).toFloat(),
             maxRawToFilteredDisplacement = maxRawToFiltered,
@@ -142,6 +157,7 @@ class GazeSmoothingMetrics {
 
     fun reset() {
         sampleCount = 0L
+        velocitySampleCount = 0L
         lossCount = 0L
         reacquisitionCount = 0L
         saccadeCount = 0L

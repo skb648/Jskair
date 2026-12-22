@@ -2,7 +2,9 @@ package com.aircontrol.di
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.preferencesDataStore
 import com.aircontrol.permissions.PermissionsManager
 import dagger.Module
@@ -13,11 +15,18 @@ import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import timber.log.Timber
 import javax.inject.Qualifier
 import javax.inject.Singleton
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
     name = "aircontrol_settings",
+    corruptionHandler = ReplaceFileCorruptionHandler(
+        produceNewData = { error ->
+            Timber.e(error, "DataStore corrupted — replacing with empty preferences")
+            emptyPreferences()
+        },
+    ),
 )
 
 /**

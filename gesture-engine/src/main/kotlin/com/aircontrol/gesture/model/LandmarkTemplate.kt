@@ -42,7 +42,13 @@ data class LandmarkTemplate(
 ) {
     init {
         require(gestureId.isNotBlank()) { "gestureId must not be blank" }
-        require(normalizedDistances.isNotEmpty()) { "normalizedDistances must not be empty" }
+        require(name.isNotBlank()) { "name must not be blank" }
+        require(normalizedDistances.size == EXPECTED_DISTANCE_COUNT) {
+            "normalizedDistances must have $EXPECTED_DISTANCE_COUNT entries, got ${normalizedDistances.size}"
+        }
+        require(normalizedDistances.all { it.isFinite() && it >= 0f }) {
+            "normalizedDistances must contain only finite non-negative values"
+        }
     }
 
     companion object {

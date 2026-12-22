@@ -8,6 +8,7 @@
         definitions are resolved per resource-qualifier, they do not merge.
     -->
     <style name="Theme.AirControl" parent="Theme.AirControl.Base">
+        <item name="android:windowLightNavigationBar">true</item>
         <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
         <item name="android:enforceStatusBarContrast">false</item>
         <item name="android:enforceNavigationBarContrast">false</item>

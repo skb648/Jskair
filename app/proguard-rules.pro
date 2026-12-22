@@ -49,7 +49,6 @@
 -keepattributes *Annotation*
 -keep class kotlin.Metadata { *; }
 -keepclassmembers class **$WhenMappings { *; }
--keepclassmembers class kotlin.Metadata { *; }
 -keepnames class kotlinx.coroutines.internal.MainDispatcherFactory {}
 -keepnames class kotlinx.coroutines.CoroutineExceptionHandler {}
 -keepclassmembers class kotlinx.coroutines.** {
@@ -63,9 +62,6 @@
 -dontwarn androidx.camera.**
 
 # ---------- DataStore ----------
--keepclassmembers class * extends com.google.protobuf.GeneratedMessageLite {
-    <fields>;
-}
 -keep class androidx.datastore.** { *; }
 -dontwarn androidx.datastore.**
 
@@ -82,15 +78,12 @@
 
 # ---------- Timber ----------
 # In release builds, strip verbose and debug logging calls for performance.
-# L-09 Fix: Keep info-level logs (i()) for production diagnostics.
-# Previously stripped i() along with d() and v(), which meant we lost
-# informational logs that could help diagnose user-reported issues.
-# Now only d() and v() are stripped; i(), w(), and e() are kept.
+# Info, warning, and error logs remain routed through AirControlApp.ReleaseTree.
 -assumenosideeffects class timber.log.Timber {
     public static *** d(...);
     public static *** v(...);
 }
-# Keep error/warning/info logs for crash debugging
+# Keep Timber API used by ReleaseTree and release diagnostics
 -keep class timber.log.Timber { *; }
 -dontwarn timber.log.**
 
@@ -138,6 +131,8 @@
 -keep class com.aircontrol.data.model.CustomGestureTrigger { *; }
 -keep class com.aircontrol.data.model.CustomGestureTrigger$PoseWithDirection { *; }
 -keep class com.aircontrol.data.model.CustomGestureTrigger$FingerCount { *; }
+-keep class com.aircontrol.data.model.CustomGestureTrigger$LandmarkTemplateTrigger { *; }
+-keep class com.aircontrol.gesture.model.LandmarkTemplate { *; }
 
 # ---------- Reflection Safety ----------
 # Keep any class with @Inject annotation

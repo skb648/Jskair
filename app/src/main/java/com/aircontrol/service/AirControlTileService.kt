@@ -98,11 +98,13 @@ class AirControlTileService : TileService() {
                     val enable = !prefs.gesturesEnabled || !isRunning
                     settingsRepository.updateGesturesEnabled(enable)
                     if (enable) {
-                        runCatching { cameraServiceManager.startTracking() }
-                            .onFailure {
-                                Timber.w(it, "Background FGS start restricted from Quick Settings; launching MainActivity")
-                                launchMainActivityFromTile()
-                            }
+                        val result = cameraServiceManager.startTrackingWithResult()
+                        if (result == CameraServiceManager.StartResult.FAILED ||
+                            result == CameraServiceManager.StartResult.MISSING_PERMISSION
+                        ) {
+                            Timber.w("Background FGS start unavailable (%s); launching MainActivity", result)
+                            launchMainActivityFromTile()
+                        }
                     } else {
                         cameraServiceManager.stopTracking()
                     }
@@ -143,7 +145,9 @@ class AirControlTileService : TileService() {
             snap.isRunning && !snap.isPaused -> {
                 tile.state = Tile.STATE_ACTIVE
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = getString(R.string.qs_tile_subtitle_active, snap.profileName)
+                    val label = snap.profileName.lowercase(java.util.Locale.ROOT)
+                        .replaceFirstChar { it.titlecase(java.util.Locale.ROOT) }
+                    tile.subtitle = getString(R.string.qs_tile_subtitle_active, label)
                 }
             }
             snap.isRunning && snap.isPaused -> {

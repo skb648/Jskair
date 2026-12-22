@@ -77,29 +77,19 @@ class HandTrackerImpl @Inject constructor(
 
     // Perf audit P7: guards detectAsync submission against close().
     private val closeLock = Any()
+    private val sessionGenCounter = java.util.concurrent.atomic.AtomicLong(0L)
+    @Volatile private var activeSessionGen = 0L
     @Volatile private var lastSubmittedTimestampMs = Long.MIN_VALUE
 
-    /**
-     * Width/height of the analysis image the last frame was built from, so the emitted
-     * [HandFrame] can say what its normalised coordinates are normalised AGAINST.
-     * MediaPipe divides x by the image width and y by its height, so the two axes are
-     * different physical distances and the gesture engine needs this ratio to compare
-     * them (see HandInput.frameAspectRatio).
-     */
-    @Volatile private var lastFrameAspectRatio = 1f
     private val multiHandAssociator = MultiHandAssociator()
 
     private val _handFrames = MutableSharedFlow<HandFrame>(
-        // Fix (audit #16): deeper buffer — a stalled collector must not eat the
-        // frame that completed a pinch or swipe.
         extraBufferCapacity = 64,
         onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST,
     )
     override val handFrames: SharedFlow<HandFrame> = _handFrames.asSharedFlow()
 
     @Volatile private var preferredHand: Handedness = Handedness.UNKNOWN
-    // CPU by default: GPU delegates can kill the whole process inside OEM drivers
-    // (see 5a3a971). GPU is opt-in from Settings and guarded by [gpuCrashGuard].
     @Volatile private var gpuEnabled: Boolean = false
     private val gpuCrashGuard by lazy { GpuCrashGuard(context, "hand") }
     @Volatile private var gpuRuntimeFailed: Boolean = false
@@ -117,6 +107,13 @@ class HandTrackerImpl @Inject constructor(
             gpuEnabled = enabled
             if (enabled) {
                 gpuRuntimeFailed = false
+                if (gpuCrashGuard.isBlocked) {
+                    if (_isInitialized && _activeDelegate == "CPU") {
+                        _activeDelegate = "CPU_FALLBACK"
+                        com.aircontrol.runtime.PerfTelemetry.recordHandDelegate(_activeDelegate)
+                    }
+                    return
+                }
             }
             if (_isInitialized && !isClosing) {
                 close()
@@ -138,26 +135,32 @@ class HandTrackerImpl @Inject constructor(
                 return
             }
 
+            isClosing = false
+            val sessionGen = sessionGenCounter.incrementAndGet()
+            activeSessionGen = sessionGen
+
             val isRobolectric = android.os.Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
-            val canTryGpu = gpuEnabled && !gpuRuntimeFailed && !isRobolectric &&
+            val gpuBlocked = gpuCrashGuard.isBlocked
+            val canTryGpu = gpuEnabled && !gpuRuntimeFailed && !isRobolectric && !gpuBlocked &&
                 gpuCrashGuard.beforeGpuAttempt()
             var resolvedDelegateLabel = "CPU"
+            val attemptedDelegateLabel = if (canTryGpu) "GPU+CPU" else "CPU"
             val landmarker = if (canTryGpu) {
-                tryInitializeWithDelegate(Delegate.GPU)?.also { resolvedDelegateLabel = "GPU" }
-                    ?: tryInitializeWithDelegate(Delegate.CPU)?.also {
+                tryInitializeWithDelegate(Delegate.GPU, sessionGen)?.also { resolvedDelegateLabel = "GPU" }
+                    ?: tryInitializeWithDelegate(Delegate.CPU, sessionGen)?.also {
                         resolvedDelegateLabel = "CPU_FALLBACK"
                         gpuRuntimeFailed = true
                         gpuCrashGuard.markFailed()
                     }
             } else {
-                tryInitializeWithDelegate(Delegate.CPU)?.also {
-                    resolvedDelegateLabel = if (gpuEnabled && (gpuRuntimeFailed || isRobolectric)) "CPU_FALLBACK" else "CPU"
+                tryInitializeWithDelegate(Delegate.CPU, sessionGen)?.also {
+                    resolvedDelegateLabel = if (gpuEnabled && (gpuRuntimeFailed || gpuBlocked || isRobolectric)) "CPU_FALLBACK" else "CPU"
                 }
             }
             if (landmarker == null) {
                 _activeDelegate = "ERROR"
                 com.aircontrol.runtime.PerfTelemetry.recordHandDelegate(_activeDelegate)
-                StageLog.failure(StageLog.Stage.HAND_TRACKER_INIT, COMPONENT, "HandLandmarker.createFromOptions(CPU) failed", lastInitError)
+                StageLog.failure(StageLog.Stage.HAND_TRACKER_INIT, COMPONENT, "HandLandmarker.createFromOptions($attemptedDelegateLabel) failed", lastInitError)
                 return
             }
             handLandmarker = landmarker
@@ -174,8 +177,6 @@ class HandTrackerImpl @Inject constructor(
     }
 
     override fun processFrame(mpImage: MPImage, timestampMs: Long, onConsumed: (() -> Unit)?): Boolean {
-        // Saturation check FIRST, before the lock: a device that cannot keep up must shed frames
-        // instead of queueing them, and the shed has to be as cheap as possible.
         val nowMs = android.os.SystemClock.elapsedRealtime()
         val reservationToken = inFlight.tryReserve(nowMs) ?: run {
             onConsumed?.invoke()
@@ -186,9 +187,8 @@ class HandTrackerImpl @Inject constructor(
             onConsumed?.invoke()
             return false
         }
-        // Perf audit P7: submission and close share one lock, so a submission can never interleave
-        // with landmarker.close() on another thread (a native use-after-close window).
         var accepted = false
+        var displacedCallback: (() -> Unit)? = null
         try {
             synchronized(closeLock) {
                 if (!isClosing) {
@@ -200,17 +200,18 @@ class HandTrackerImpl @Inject constructor(
                             timestampMs
                         }
                         lastSubmittedTimestampMs = mediaPipeTimestampMs
-                        runCatching {
-                            val h = mpImage.height
-                            if (h > 0) lastFrameAspectRatio = mpImage.width.toFloat() / h
-                        }
-                        pendingConsumed.replace(
+                        val widthPx = runCatching { mpImage.width }.getOrDefault(0)
+                        val heightPx = runCatching { mpImage.height }.getOrDefault(0)
+                        displacedCallback = pendingConsumed.replace(
                             InFlightCompletionSlot.Pending(
                                 reservationToken = reservationToken,
                                 mediaPipeTimestampMs = mediaPipeTimestampMs,
                                 onConsumed = onConsumed,
+                                widthPx = widthPx,
+                                heightPx = heightPx,
+                                sessionGeneration = activeSessionGen,
                             ),
-                        )?.onConsumed?.invoke()
+                        )?.onConsumed
                         landmarker.detectAsync(mpImage, mediaPipeTimestampMs)
                         accepted = true
                     }
@@ -219,6 +220,7 @@ class HandTrackerImpl @Inject constructor(
         } catch (e: Throwable) {
             Timber.e(e, "Error processing hand frame: submission failed")
         }
+        displacedCallback?.invoke()
         if (!accepted) {
             inFlight.release(reservationToken)
             (pendingConsumed.cancelForToken(reservationToken)?.onConsumed ?: onConsumed)?.invoke()
@@ -238,23 +240,31 @@ class HandTrackerImpl @Inject constructor(
     }
 
     override fun close() {
-        runCatching { gpuCrashGuard.onGracefulClose() }
+        val pendingToRelease: (() -> Unit)?
+        val hadLandmarker: Boolean
         synchronized(closeLock) {
-            if (!_isInitialized && handLandmarker == null) return // idempotent
+            hadLandmarker = _isInitialized || handLandmarker != null
             isClosing = true
+            activeSessionGen = sessionGenCounter.incrementAndGet()
             try {
                 handLandmarker?.close()
             } catch (e: Throwable) {
                 Timber.e(e, "Error closing HandLandmarker")
             }
+            if (hadLandmarker) {
+                runCatching { gpuCrashGuard.onGracefulClose() }
+            }
             handLandmarker = null
             _isInitialized = false
             _activeDelegate = "UNINITIALIZED"
-            isClosing = false
+            // Intentionally keep isClosing = true until next initialize() so stale callbacks
+            // or queued GPU-fallback threads cannot resurrect a closed tracker.
             multiHandAssociator.reset()
+            inFlight.reset()
+            pendingToRelease = pendingConsumed.clear()?.onConsumed
         }
-        inFlight.reset()
-        pendingConsumed.clear()?.onConsumed?.invoke()
+        pendingToRelease?.invoke()
+        if (!hadLandmarker) return
         com.aircontrol.runtime.PerfTelemetry.recordHandDelegate("UNINITIALIZED")
 
         Timber.i("HandTracker closed")
@@ -267,21 +277,30 @@ class HandTrackerImpl @Inject constructor(
     override fun isInitialized(): Boolean = _isInitialized
 
     @Suppress("DEPRECATION")
-    private fun handleResult(result: HandLandmarkerResult, resultTimestampMs: Long) {
+    private fun handleResult(
+        result: HandLandmarkerResult,
+        resultTimestampMs: Long,
+        sessionGen: Long,
+    ) {
+        if (sessionGen != activeSessionGen) return
         val completion = pendingConsumed.takeForTimestamp(resultTimestampMs) ?: return
         inFlight.release(completion.reservationToken)
         completion.onConsumed?.invoke()
-        if (_activeDelegate == "GPU") gpuCrashGuard.onGpuResult()
-        if (isClosing) {
+        if (sessionGen != activeSessionGen || isClosing || !_isInitialized) {
             return
         }
+        if (_activeDelegate == "GPU") gpuCrashGuard.onGpuResult()
         val nowMs = android.os.SystemClock.elapsedRealtime()
         val latencyMs = nowMs - resultTimestampMs
         if (latencyMs in 0..60_000L) {
             com.aircontrol.runtime.PerfTelemetry.recordHandInference(latencyMs, nowMs)
         }
 
-        val timestampMs = resultTimestampMs
+        val frameAspect = if (completion.heightPx > 0 && completion.widthPx > 0) {
+            completion.widthPx.toFloat() / completion.heightPx.toFloat()
+        } else {
+            1f
+        }
         val landmarkLists = result.landmarks()
         val handednessLists = result.handednesses()
 
@@ -297,7 +316,7 @@ class HandTrackerImpl @Inject constructor(
                         Landmark3D(x = lm.x(), y = lm.y(), z = lm.z())
                     }
                     val category = if (handednessLists.size > idx && handednessLists[idx].isNotEmpty()) {
-                        when (handednessLists[idx][0].categoryName().uppercase()) {
+                        when (handednessLists[idx][0].categoryName().uppercase(java.util.Locale.ROOT)) {
                             "LEFT" -> Handedness.LEFT
                             "RIGHT" -> Handedness.RIGHT
                             else -> Handedness.UNKNOWN
@@ -321,22 +340,34 @@ class HandTrackerImpl @Inject constructor(
 
         val associatedFrame = multiHandAssociator.associate(
             rawDetections = rawDetections,
-            timestampMs = timestampMs,
-            frameAspectRatio = lastFrameAspectRatio,
+            timestampMs = resultTimestampMs,
+            frameAspectRatio = frameAspect,
             preferredHand = preferredHand,
         )
         _handFrames.tryEmit(associatedFrame)
     }
 
-    internal fun handleRuntimeDelegateError(delegate: Delegate, error: Throwable) {
+    internal fun handleRuntimeDelegateError(
+        delegate: Delegate,
+        error: Throwable,
+        sessionGen: Long = activeSessionGen,
+    ) {
         Timber.e(error, "HandLandmarker runtime error (delegate=%s)", delegate)
-        // Release any wedged in-flight buffer immediately so the bitmap pool cannot starve
-        inFlight.reset()
-        pendingConsumed.clear()?.onConsumed?.invoke()
-        if (delegate == Delegate.GPU && !gpuRuntimeFailed) {
-            gpuRuntimeFailed = true
+        val pendingToRelease: (() -> Unit)?
+        val shouldFallback: Boolean
+        synchronized(closeLock) {
+            if (sessionGen != activeSessionGen) return
+            inFlight.reset()
+            pendingToRelease = pendingConsumed.clear()?.onConsumed
+            shouldFallback = delegate == Delegate.GPU && !gpuRuntimeFailed && !isClosing
+            if (shouldFallback) {
+                gpuRuntimeFailed = true
+                _isInitialized = false
+            }
+        }
+        pendingToRelease?.invoke()
+        if (shouldFallback) {
             runCatching { gpuCrashGuard.markFailed() }
-            _isInitialized = false
             com.aircontrol.runtime.PerfTelemetry.recordTrackerEvent(
                 "hand-gpu-runtime-fallback",
                 android.os.SystemClock.elapsedRealtime(),
@@ -347,7 +378,7 @@ class HandTrackerImpl @Inject constructor(
             Thread({
                 runCatching {
                     synchronized(closeLock) {
-                        if (!isClosing) {
+                        if (!isClosing && sessionGen == activeSessionGen) {
                             close()
                             initialize()
                         }
@@ -373,7 +404,10 @@ class HandTrackerImpl @Inject constructor(
         }
     }
 
-    internal fun tryInitializeWithDelegate(delegate: Delegate): HandLandmarker? {
+    internal fun tryInitializeWithDelegate(
+        delegate: Delegate,
+        sessionGen: Long = activeSessionGen,
+    ): HandLandmarker? {
         return try {
             val baseOptions = BaseOptions.builder()
                 .setModelAssetPath(MODEL_FILE)
@@ -387,10 +421,10 @@ class HandTrackerImpl @Inject constructor(
                 .setMinTrackingConfidence(MIN_TRACKING_CONFIDENCE)
                 .setMinHandPresenceConfidence(MIN_PRESENCE_CONFIDENCE)
                 .setResultListener { result, _ ->
-                    handleResult(result, result.timestampMs())
+                    handleResult(result, result.timestampMs(), sessionGen)
                 }
                 .setErrorListener { error ->
-                    handleRuntimeDelegateError(delegate, error)
+                    handleRuntimeDelegateError(delegate, error, sessionGen)
                 }
                 .build()
             HandLandmarker.createFromOptions(context, options).also {

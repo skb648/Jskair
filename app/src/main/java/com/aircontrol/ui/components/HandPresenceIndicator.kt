@@ -28,13 +28,11 @@ fun HandPresenceIndicator(
     size: Dp = 16.dp,
     activeColor: Color = SuccessGreen,
     inactiveColor: Color = Color.Gray,
+    reducedMotion: Boolean = false,
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "hand_pulse")
 
-    // Fix: invoke animateFloat unconditionally (rules-of-hooks). The values are
-    // only *used* when handDetected is true below, so no behavioral change. The
-    // previous conditional animateFloat/remember pattern violated Compose's
-    // rules-of-hooks and could crash when `handDetected` toggled.
+    // Fix: invoke animateFloat unconditionally (rules-of-hooks).
     val pulseAlpha by infiniteTransition.animateFloat(
         initialValue = 0.3f,
         targetValue = 0.8f,
@@ -61,7 +59,7 @@ fun HandPresenceIndicator(
         val s = size.toPx()
         val center = Offset(s, s)
 
-        if (handDetected) {
+        if (handDetected && !reducedMotion) {
             // Outer pulse glow
             drawCircle(
                 color = activeColor.copy(alpha = pulseAlpha * 0.3f),

@@ -18,7 +18,9 @@ val TextSecondaryAccessible = Color(0xFF6E7A87)
 
 // Semantic - improved contrast
 val SuccessGreen = Color(0xFF3FB950)
+val SuccessGreenDark = Color(0xFF1A7F37) // Darker variant for light bg (>=4.5:1)
 val WarningOrange = Color(0xFFD29922)
+val WarningOrangeDark = Color(0xFF9A6700) // Darker variant for light bg (>=4.5:1)
 val ErrorRed = Color(0xFFFF6B62) // Lighter for better contrast on dark bg (4.6:1)
 val ErrorRedDark = Color(0xFFD73A49) // Darker variant for light bg
 

@@ -42,6 +42,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,7 +67,6 @@ import com.aircontrol.ui.home.LivePipelineTelemetry
 import com.aircontrol.ui.theme.ElectricBlue
 import com.aircontrol.ui.theme.SuccessGreen
 import com.aircontrol.ui.theme.TextSecondary
-import com.aircontrol.ui.theme.WarningOrange
 import kotlin.math.hypot
 import kotlin.random.Random
 
@@ -80,9 +80,12 @@ fun LivePipelineTelemetryHud(
     onSelectProfile: (CursorResponseProfile) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val successColor = MaterialTheme.colorScheme.secondary
+    val warningColor = MaterialTheme.colorScheme.tertiary
     val isGpu = telemetry.activeDelegate.equals("GPU", ignoreCase = true)
     val badgeColor by animateColorAsState(
-        targetValue = if (isGpu) SuccessGreen else ElectricBlue,
+        targetValue = if (isGpu) successColor else primaryColor,
         label = "delegateBadgeColor",
     )
 
@@ -109,7 +112,7 @@ fun LivePipelineTelemetryHud(
                     Icon(
                         imageVector = Icons.Default.Speed,
                         contentDescription = null,
-                        tint = ElectricBlue,
+                        tint = primaryColor,
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(modifier = Modifier.width(Dimens.spacing8))
@@ -153,24 +156,24 @@ fun LivePipelineTelemetryHud(
                         telemetry.configuredFps,
                     ),
                     accent = if (telemetry.actualFps >= (telemetry.configuredFps * 0.8f).toInt()) {
-                        SuccessGreen
+                        successColor
                     } else {
-                        ElectricBlue
+                        primaryColor
                     },
                 )
                 TelemetryMetricPill(
                     label = stringResource(R.string.home_telemetry_inference_label),
                     value = stringResource(R.string.home_telemetry_ms_value, telemetry.inferenceMs),
-                    accent = if (telemetry.inferenceMs in 1..20) SuccessGreen else ElectricBlue,
+                    accent = if (telemetry.inferenceMs in 1..20) successColor else primaryColor,
                 )
                 TelemetryMetricPill(
                     label = stringResource(R.string.home_telemetry_latency_label),
                     value = stringResource(R.string.home_telemetry_ms_value, telemetry.photonToCursorMs),
                     accent = when {
-                        telemetry.photonToCursorMs in 1..25 -> SuccessGreen
-                        telemetry.photonToCursorMs in 26..45 -> ElectricBlue
-                        telemetry.photonToCursorMs > 45 -> WarningOrange
-                        else -> ElectricBlue
+                        telemetry.photonToCursorMs in 1..25 -> successColor
+                        telemetry.photonToCursorMs in 26..45 -> primaryColor
+                        telemetry.photonToCursorMs > 45 -> warningColor
+                        else -> primaryColor
                     },
                 )
             }
@@ -216,7 +219,7 @@ private fun TelemetryMetricPill(
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = TextSecondary,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
@@ -230,18 +233,21 @@ private fun TelemetryMetricPill(
 fun CursorLatencyArenaCard(
     cursorState: CursorState,
     modifier: Modifier = Modifier,
+    reducedMotion: Boolean = false,
 ) {
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val successColor = MaterialTheme.colorScheme.secondary
     val haptics = LocalHapticFeedback.current
-    var arenaActive by remember { mutableStateOf(false) }
-    var targetX by remember { mutableFloatStateOf(0.5f) }
-    var targetY by remember { mutableFloatStateOf(0.5f) }
-    var targetSpawnMs by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
-    var hitsCount by remember { mutableIntStateOf(0) }
-    var totalReactionMs by remember { mutableLongStateOf(0L) }
-    var bestReactionMs by remember { mutableLongStateOf(0L) }
+    var arenaActive by rememberSaveable { mutableStateOf(false) }
+    var targetX by rememberSaveable { mutableFloatStateOf(0.5f) }
+    var targetY by rememberSaveable { mutableFloatStateOf(0.5f) }
+    var targetSpawnMs by rememberSaveable { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    var hitsCount by rememberSaveable { mutableIntStateOf(0) }
+    var totalReactionMs by rememberSaveable { mutableLongStateOf(0L) }
+    var bestReactionMs by rememberSaveable { mutableLongStateOf(0L) }
 
     val pulseTransition = rememberInfiniteTransition(label = "arenaPulse")
-    val pulseRadiusScale by pulseTransition.animateFloat(
+    val animatedPulseScale by pulseTransition.animateFloat(
         initialValue = 0.9f,
         targetValue = 1.25f,
         animationSpec = infiniteRepeatable(
@@ -250,6 +256,7 @@ fun CursorLatencyArenaCard(
         ),
         label = "pulseScale",
     )
+    val pulseRadiusScale = if (reducedMotion) 1f else animatedPulseScale
 
     fun spawnNextTarget() {
         // Keep target comfortably away from edges and at least 0.22 normalized distance from previous
@@ -312,7 +319,7 @@ fun CursorLatencyArenaCard(
                         Icon(
                             imageVector = Icons.Default.Bolt,
                             contentDescription = null,
-                            tint = ElectricBlue,
+                            tint = primaryColor,
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(modifier = Modifier.width(Dimens.spacing4))
@@ -327,7 +334,7 @@ fun CursorLatencyArenaCard(
                     Text(
                         text = stringResource(R.string.home_arena_subtitle),
                         style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
 
@@ -370,7 +377,7 @@ fun CursorLatencyArenaCard(
                     text = stringResource(R.string.home_arena_hits, hitsCount),
                     style = MaterialTheme.typography.labelMedium,
                     fontFamily = FontFamily.Monospace,
-                    color = ElectricBlue,
+                    color = primaryColor,
                 )
                 Text(
                     text = stringResource(R.string.home_arena_avg_reaction, avgMs),
@@ -382,7 +389,7 @@ fun CursorLatencyArenaCard(
                     text = stringResource(R.string.home_arena_best_reaction, bestReactionMs.toInt()),
                     style = MaterialTheme.typography.labelMedium,
                     fontFamily = FontFamily.Monospace,
-                    color = SuccessGreen,
+                    color = successColor,
                 )
             }
 

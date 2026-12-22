@@ -146,11 +146,14 @@ class StaticPoseClassifier(config: GestureEngineConfig) {
         //    never mistaken for a pinch (Fix A-13).
         if (fingerState.totalExtendedCount == 0) return Pose.FIST
 
+        val aspect = input.frameAspectRatio.takeIf { it.isFinite() && it in 0.4f..2.5f } ?: 1f
+
         // 2. PINCH — thumb-tip/index-tip within the one shared pinch threshold,
         //    and the index must be extended (in a fist it is not).
-        if (fingerState.index && isPinch(landmarks)) return Pose.PINCH
+        if (fingerState.index && isPinch(landmarks, aspect)) return Pose.PINCH
 
         // 3. OPEN_PALM — at least 4 of 5 digits extended (tolerates a curled pinky).
+        //    Note: this intentionally takes priority over FOUR_FINGERS (pinned by FourFingerAuditTest).
         if (fingerState.totalExtendedCount >= 4) return Pose.OPEN_PALM
 
         // 4. POINTING — index only.
@@ -168,7 +171,7 @@ class StaticPoseClassifier(config: GestureEngineConfig) {
             return Pose.THREE_FINGERS
         }
 
-        // 7. FOUR_FINGERS — all four fingers.
+        // 7. FOUR_FINGERS — unreachable while OPEN_PALM accepts totalExtendedCount >= 4.
         if (fingerState.index && fingerState.middle && fingerState.ring && fingerState.pinky) {
             return Pose.FOUR_FINGERS
         }
@@ -179,31 +182,49 @@ class StaticPoseClassifier(config: GestureEngineConfig) {
         //    through a moment where the thumb sticks out; that used to change the
         //    volume instead of disarming.
         if (fingerState.thumb && fingerState.extendedFingerCount == 0 &&
-            handVelocity <= config.thumbGestureMaxVelocity &&
-            isThumbClearlyExtended(landmarks)
+            handVelocity.isFinite() && handVelocity <= config.thumbGestureMaxVelocity &&
+            isThumbClearlyExtended(landmarks, aspect)
         ) {
             val thumbTip = landmarks[LandmarkIndex.THUMB_TIP]
             val thumbMcp = landmarks[LandmarkIndex.THUMB_MCP]
-            // Fix (verified G1): the old test `thumbTip.y < thumbMcp.y` used
-            // absolute image-Y, so in landscape (or with rolled wrist) a
-            // physical thumbs-up read as THUMB_DOWN. Project the thumb
-            // direction onto the hand's own middle-finger axis
-            // (wrist -> middle-MCP base), which rotates with the hand.
             val wrist = landmarks[LandmarkIndex.WRIST]
             val middleBase = landmarks[LandmarkIndex.MIDDLE_MCP]
-            val axisX = middleBase.x - wrist.x
+            if (!thumbTip.x.isFinite() || !thumbTip.y.isFinite() ||
+                !thumbMcp.x.isFinite() || !thumbMcp.y.isFinite() ||
+                !wrist.x.isFinite() || !wrist.y.isFinite() ||
+                !middleBase.x.isFinite() || !middleBase.y.isFinite()
+            ) {
+                return Pose.NONE
+            }
+            val axisX = (middleBase.x - wrist.x) * aspect
             val axisY = middleBase.y - wrist.y
             val axisLen = sqrt(axisX * axisX + axisY * axisY)
-            val vx = thumbTip.x - thumbMcp.x
+            val vx = (thumbTip.x - thumbMcp.x) * aspect
             val vy = thumbTip.y - thumbMcp.y
             val vLen = sqrt(vx * vx + vy * vy)
-            val aligned = if (axisLen > 1e-6f && vLen > 1e-6f) {
+            if (!axisLen.isFinite() || !vLen.isFinite() || vLen <= EPSILON) {
+                return Pose.NONE
+            }
+            // Handle natural sideways fist thumbs-up/down where the palm axis is horizontal
+            // and the thumb points vertically up (-vy) or down (+vy).
+            if (axisLen > EPSILON && kotlin.math.abs(axisX) > kotlin.math.abs(axisY) * 1.5f) {
+                val verticalDir = -vy / vLen
+                return when {
+                    verticalDir >= THUMB_ORIENTATION_THRESHOLD -> Pose.THUMB_UP
+                    verticalDir <= -THUMB_ORIENTATION_THRESHOLD -> Pose.THUMB_DOWN
+                    else -> Pose.NONE
+                }
+            }
+            val aligned = if (axisLen > EPSILON) {
                 (vx * axisX + vy * axisY) / (vLen * axisLen)
             } else {
-                // Degenerate geometry: fall back to image-Y.
-                if (thumbTip.y < thumbMcp.y) 1f else -1f
+                -vy / vLen
             }
-            return if (aligned >= 0.25f) Pose.THUMB_UP else Pose.THUMB_DOWN
+            return when {
+                aligned >= THUMB_ORIENTATION_THRESHOLD -> Pose.THUMB_UP
+                aligned <= -THUMB_ORIENTATION_THRESHOLD -> Pose.THUMB_DOWN
+                else -> Pose.NONE
+            }
         }
 
         return Pose.NONE
@@ -214,7 +235,7 @@ class StaticPoseClassifier(config: GestureEngineConfig) {
      * hand size (wrist to middle-MCP), so it works at any distance from the
      * camera at any resolution.
      */
-    internal fun isPinch(landmarks: List<Landmark3D>): Boolean {
+    internal fun isPinch(landmarks: List<Landmark3D>, aspect: Float = 1f): Boolean {
         val thumbTip = landmarks[LandmarkIndex.THUMB_TIP]
         val indexTip = landmarks[LandmarkIndex.INDEX_TIP]
         val wrist = landmarks[LandmarkIndex.WRIST]
@@ -222,9 +243,9 @@ class StaticPoseClassifier(config: GestureEngineConfig) {
 
         // 2D on purpose: MediaPipe's Z is noisy, and 3D made the ratio jitter
         // frame-to-frame.
-        val pinchDistance = distance2D(thumbTip, indexTip)
-        val handSize = distance2D(wrist, middleMcp)
-        if (handSize < EPSILON) return false
+        val pinchDistance = distance2D(thumbTip, indexTip, aspect)
+        val handSize = distance2D(wrist, middleMcp, aspect)
+        if (!pinchDistance.isFinite() || !handSize.isFinite() || handSize < EPSILON) return false
 
         return pinchDistance / handSize < config.scaledPinchDistanceRatio()
     }
@@ -234,9 +255,9 @@ class StaticPoseClassifier(config: GestureEngineConfig) {
      * threshold by [THUMB_CLEAR_MARGIN_DEG]. This hysteresis is what keeps a
      * half-curled thumb (during hand closure) from registering as a thumb pose.
      */
-    private fun isThumbClearlyExtended(landmarks: List<Landmark3D>): Boolean {
-        val angle = fingerDetector.thumbAngleDeg(landmarks)
-        return angle > config.scaledThumbExtensionAngleDeg() + THUMB_CLEAR_MARGIN_DEG
+    private fun isThumbClearlyExtended(landmarks: List<Landmark3D>, aspect: Float = 1f): Boolean {
+        val angle = fingerDetector.thumbAngleDeg(landmarks, aspect)
+        return angle.isFinite() && angle > config.scaledThumbExtensionAngleDeg() + THUMB_CLEAR_MARGIN_DEG
     }
 
     /**
@@ -283,7 +304,7 @@ class StaticPoseClassifier(config: GestureEngineConfig) {
         stateLock.lock()
         try {
             this.config = newConfig
-            effectiveDebounceFrames = newConfig.poseDebounceFrames
+            effectiveDebounceFrames = effectiveDebounceFrames.coerceIn(1, newConfig.poseDebounceFrames.coerceAtLeast(1))
             fingerDetector.updateConfig(newConfig)
         } finally { stateLock.unlock() }
     }
@@ -294,20 +315,23 @@ class StaticPoseClassifier(config: GestureEngineConfig) {
      * [LandmarkTemplate.MATCH_TOLERANCE]; null on low-confidence frames.
      */
     fun matchCustomTemplate(input: HandInput): LandmarkTemplate? {
-        if (input.confidence < MIN_TEMPLATE_MATCH_CONFIDENCE) return null
+        if (!input.confidence.isFinite() || input.confidence < MIN_TEMPLATE_MATCH_CONFIDENCE) return null
         if (customTemplates.isEmpty()) return null
         if (input.landmarks.size < HandInput.LANDMARK_COUNT) return null
 
+        val aspect = input.frameAspectRatio.takeIf { it.isFinite() && it in 0.4f..2.5f } ?: 1f
         val landmarks = input.landmarks
         val wrist = landmarks[LandmarkIndex.WRIST]
         val middleMcp = landmarks[LandmarkIndex.MIDDLE_MCP]
-        val handSize = distance2D(wrist, middleMcp)
-        if (handSize < EPSILON) return null
+        val handSize = distance2D(wrist, middleMcp, aspect)
+        if (!handSize.isFinite() || handSize < EPSILON) return null
 
         val liveDistances = FloatArray(LandmarkTemplate.EXPECTED_DISTANCE_COUNT)
         for (i in LandmarkTemplate.TEMPLATE_LANDMARK_PAIRS.indices) {
             val (a, b) = LandmarkTemplate.TEMPLATE_LANDMARK_PAIRS[i]
-            liveDistances[i] = distance2D(landmarks[a], landmarks[b]) / handSize
+            val d = distance2D(landmarks[a], landmarks[b], aspect) / handSize
+            if (!d.isFinite()) return null
+            liveDistances[i] = d
         }
 
         var bestTemplate: LandmarkTemplate? = null
@@ -317,9 +341,16 @@ class StaticPoseClassifier(config: GestureEngineConfig) {
         for (template in customTemplates) {
             if (template.normalizedDistances.size != LandmarkTemplate.EXPECTED_DISTANCE_COUNT) continue
             var totalError = 0f
+            var valid = true
             for (i in liveDistances.indices) {
-                totalError += kotlin.math.abs(liveDistances[i] - template.normalizedDistances[i])
+                val expected = template.normalizedDistances[i]
+                if (!expected.isFinite()) {
+                    valid = false
+                    break
+                }
+                totalError += kotlin.math.abs(liveDistances[i] - expected)
             }
+            if (!valid || !totalError.isFinite()) continue
             if (totalError < bestError) {
                 secondError = bestError
                 bestError = totalError
@@ -329,23 +360,18 @@ class StaticPoseClassifier(config: GestureEngineConfig) {
             }
         }
 
-        // Fix (audit #34): inter-landmark distances alone cannot always separate
-        // two user-recorded shapes that "fold" differently but measure alike —
-        // the wrong custom action fired. When two templates both match almost
-        // equally well the frame is AMBIGUOUS, and firing no action is strictly
-        // better than firing the wrong one. Only applied when there is a real
-        // runner-up to confuse it with.
         if (bestTemplate != null && bestError < LandmarkTemplate.MATCH_TOLERANCE) {
             val ambiguous = customTemplates.size > 1 &&
-                secondError < bestError * LandmarkTemplate.AMBIGUITY_RATIO
+                secondError <= bestError * LandmarkTemplate.AMBIGUITY_RATIO
             if (ambiguous) return null
             return bestTemplate
         }
         return null
     }
 
-    internal fun distance2D(a: Landmark3D, b: Landmark3D): Float {
-        val dx = a.x - b.x
+    internal fun distance2D(a: Landmark3D, b: Landmark3D, aspect: Float = 1f): Float {
+        if (!a.x.isFinite() || !a.y.isFinite() || !b.x.isFinite() || !b.y.isFinite()) return Float.NaN
+        val dx = (a.x - b.x) * aspect
         val dy = a.y - b.y
         return sqrt(dx * dx + dy * dy)
     }
@@ -356,11 +382,12 @@ class StaticPoseClassifier(config: GestureEngineConfig) {
         /** Degrees of extra thumb straightness required to call a thumb pose. */
         private const val THUMB_CLEAR_MARGIN_DEG = 8f
 
+        /** Minimum directional cosine required for THUMB_UP / THUMB_DOWN (creates neutral deadzone). */
+        private const val THUMB_ORIENTATION_THRESHOLD = 0.45f
+
         /**
-         * Minimum tracking confidence for template matching. Slightly below the
-         * engine's 0.7 low-confidence threshold so a deliberate custom shape is
-         * still matched when the hand is near the frame edge.
+         * Minimum tracking confidence for custom template matching (aligned with SafetyPolicy).
          */
-        private const val MIN_TEMPLATE_MATCH_CONFIDENCE = 0.6f
+        private const val MIN_TEMPLATE_MATCH_CONFIDENCE = 0.82f
     }
 }

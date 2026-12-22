@@ -59,46 +59,43 @@ class ThermalMonitor(
     )
     val thermalSamples: SharedFlow<ThermalStatus> = _thermalSamples.asSharedFlow()
 
+    @Volatile
     private var monitoringJob: Job? = null
 
     // Battery-temperature based fallback receiver for API < 29.
+    @Volatile
     private var batteryTempReceiver: BroadcastReceiver? = null
+    private val statusLock = Any()
 
     fun startMonitoring() {
-        if (monitoringJob?.isActive == true) return
-
-        monitoringJob = scope.launch(Dispatchers.Default) {
-            while (true) {
-                checkThermalStatus()
-                delay(pollingIntervalMs)
+        synchronized(statusLock) {
+            if (monitoringJob?.isActive == true) return
+            monitoringJob = scope.launch(Dispatchers.Default) {
+                while (true) {
+                    checkThermalStatus(null)
+                    delay(pollingIntervalMs)
+                }
+            }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                registerBatteryTempFallback()
             }
         }
-
-        // On older APIs, also listen for battery temperature changes to get
-        // coarse thermal data between polls.
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            registerBatteryTempFallback()
-        }
-
         Timber.i("Thermal monitoring started (interval=%dms, API=%d)", pollingIntervalMs, Build.VERSION.SDK_INT)
     }
 
-    /**
-     * @param resetStatus If true, status is reset to NONE (useful for tests).
-     *   Pass false from production shutdown paths to avoid spurious "recovered"
-     *   transitions (fix #43).
-     */
     fun stopMonitoring(resetStatus: Boolean = true) {
-        monitoringJob?.cancel()
-        monitoringJob = null
-        unregisterBatteryTempFallback()
-        if (resetStatus) {
-            _thermalStatus.value = ThermalStatus.NONE
+        synchronized(statusLock) {
+            monitoringJob?.cancel()
+            monitoringJob = null
+            unregisterBatteryTempFallback()
+            if (resetStatus) {
+                _thermalStatus.value = ThermalStatus.NONE
+            }
         }
         Timber.i("Thermal monitoring stopped")
     }
 
-    private fun checkThermalStatus() {
+    private fun checkThermalStatus(batteryIntent: Intent?) {
         val thermalStatus = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val status = try {
                 powerManager?.currentThermalStatus ?: PowerManager.THERMAL_STATUS_NONE
@@ -117,29 +114,23 @@ class ThermalMonitor(
                 else -> ThermalStatus.NONE
             }
         } else {
-            readBatteryTempStatus()
+            readBatteryTempStatus(batteryIntent)
         }
 
-        if (_thermalStatus.value != thermalStatus) {
-            Timber.i("Thermal status changed: %s → %s", _thermalStatus.value, thermalStatus)
-            _thermalStatus.value = thermalStatus
+        synchronized(statusLock) {
+            val prev = _thermalStatus.value
+            if (prev != thermalStatus) {
+                Timber.i("Thermal status changed: %s → %s", prev, thermalStatus)
+                _thermalStatus.value = thermalStatus
+            }
         }
-        // Perf audit P5: sample feed for the governor (fires on every poll).
         _thermalSamples.tryEmit(thermalStatus)
     }
 
-    /**
-     * Map battery temperature (in tenths of °C) to a coarse thermal status on
-     * API < 29. Thresholds align with the qualitative guidance from AOSP:
-     * - >= 50°C → CRITICAL (device will likely throttle or shut down)
-     * - >= 45°C → SEVERE
-     * - >= 40°C → MODERATE
-     * - >= 35°C → LIGHT
-     * - else    → NONE
-     */
-    private fun readBatteryTempStatus(): ThermalStatus {
+    private fun readBatteryTempStatus(deliveredIntent: Intent?): ThermalStatus {
         return try {
-            val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val intent = deliveredIntent
+                ?: context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
             val tempTenths = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0
             val tempC = tempTenths / 10f
             when {
@@ -159,7 +150,7 @@ class ThermalMonitor(
         if (batteryTempReceiver != null) return
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
-                if (intent?.action == Intent.ACTION_BATTERY_CHANGED) checkThermalStatus()
+                if (intent?.action == Intent.ACTION_BATTERY_CHANGED) checkThermalStatus(intent)
             }
         }
         batteryTempReceiver = receiver
