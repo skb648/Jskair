@@ -183,10 +183,12 @@ class SwipeIntentArbiter(
         private set
 
     fun updateThresholds(candidateScore: Float, commitScore: Float, cooldownMs: Long) {
-        // Keep the hysteresis gap even if a caller passes inverted levels: committing
-        // must always be strictly harder than becoming a candidate.
-        val candidate = candidateScore.coerceIn(0f, 1f)
-        val commit = maxOf(commitScore.coerceIn(0f, 1f), candidate + MIN_HYSTERESIS_GAP)
+        // Keep the hysteresis gap even if a caller passes inverted or non-finite levels:
+        // committing must always be strictly harder than becoming a candidate and reachable in [0, 1].
+        val safeCand = if (candidateScore.isFinite()) candidateScore else DEFAULT_CANDIDATE_SCORE
+        val safeCommit = if (commitScore.isFinite()) commitScore else DEFAULT_COMMIT_SCORE
+        val candidate = safeCand.coerceIn(0f, (1f - MIN_HYSTERESIS_GAP).coerceAtLeast(0f))
+        val commit = maxOf(safeCommit.coerceIn(0f, 1f), candidate + MIN_HYSTERESIS_GAP).coerceAtMost(1f)
         this.candidateScore = candidate
         this.commitScore = commit
         this.cooldownMs = cooldownMs.coerceAtLeast(MIN_COOLDOWN_MS)
@@ -206,12 +208,11 @@ class SwipeIntentArbiter(
         val direction = evidence?.direction
 
         if (evidence == null) {
-            // Phase 12H: the hand vanished. A candidate is abandoned immediately - a
-            // resumed window is a NEW gesture, never a continuation - and the cooldown
-            // keeps ticking so a dropout cannot be used to dodge the cooldown either.
             val wasLive = phase == Phase.CANDIDATE || phase == Phase.TRACKING
             phase = Phase.NEUTRAL
             candidate = null
+            directionalSinceMs = -1L
+            candidateDirection = null
             return Decision(
                 phase = Phase.NEUTRAL,
                 note = if (wasLive && cooldownUntilMs > nowMs) SwipeHoldReason.LOST_MID_GESTURE else null,
@@ -219,18 +220,12 @@ class SwipeIntentArbiter(
         }
 
         if (nowMs < cooldownUntilMs || awaitingStillHand) {
-            // Nothing is scored while the machine is recovering from a commit; the
-            // stillness credit is accrued by [noteHandPosition] from the hand's actual
-            // position, because the swipe windows were cleared at the commit and would
-            // otherwise read as perfectly still.
+            directionalSinceMs = -1L
+            candidateDirection = null
             phase = Phase.COOLDOWN
             return Decision(phase = Phase.COOLDOWN, note = SwipeHoldReason.COOLDOWN, score = score)
         }
 
-        // Validity floors, not score inputs: without temporal evidence, without real
-        // travel, or with a hand the tracker is barely sure about, there is nothing to
-        // judge. These are the ONLY hard conditions left; everything else about the
-        // gesture is weighted into the score.
         val valid = evidence.sampleCount >= SwipeEvidence.MIN_SAMPLES &&
             evidence.movingSteps >= MIN_MOVING_STEPS &&
             evidence.trackingQuality >= TRACKING_UNCERTAIN &&
@@ -238,26 +233,14 @@ class SwipeIntentArbiter(
             evidence.pathEfficiency >= PATH_EFFICIENCY_MIN &&
             evidence.headingDriftDeg <= MAX_HEADING_DRIFT_DEG &&
             direction != null
-        // Temporal hysteresis on top of the score hysteresis. The first ~100 ms of a
-        // quarter circle and of a swipe are geometrically identical - both are a short,
-        // straight, directed throw - so no measurement of the shape can separate them
-        // that early, and pretending otherwise either commits waves or blocks swipes.
-        // What DOES separate them is time: a swipe keeps going, a wave turns. Holding the
-        // candidate for this long before acting is the difference between "we believe
-        // this direction now" and "we have watched it stay true for a tenth of a second",
-        // and it costs the user about one frame.
-        // The maturity clock starts on the first frame where a direction was defensible
-        // at all, not on the first frame where the score was strong: tying it to the
-        // score would make a fast, short swipe expire before it could ever mature, which
-        // is how the previous detector ended up needing a long window. A swipe cannot be
-        // measured against its own length, nor against the frame rate.
-        if (evidence.direction != null &&
-            evidence.sampleCount >= SwipeEvidence.MIN_SAMPLES &&
-            evidence.movingSteps >= 2
-        ) {
-            if (directionalSinceMs < 0L) directionalSinceMs = nowMs
+        if (valid && direction != null) {
+            if (directionalSinceMs < 0L || candidateDirection != direction) {
+                directionalSinceMs = nowMs
+                candidateDirection = direction
+            }
         } else {
             directionalSinceMs = -1L
+            candidateDirection = null
         }
         val heldMs = if (directionalSinceMs >= 0L) {
             (nowMs - directionalSinceMs).coerceAtLeast(0L)
@@ -272,6 +255,8 @@ class SwipeIntentArbiter(
         if (committed) {
             phase = Phase.COMMITTED
             candidate = null
+            directionalSinceMs = -1L
+            candidateDirection = null
             lastCommitMs = nowMs
             cooldownUntilMs = nowMs + cooldownMs
             awaitingStillHand = true
@@ -287,11 +272,17 @@ class SwipeIntentArbiter(
         }
 
         if (valid && score >= candidateScore) {
-            if (candidate == null) candidate = CandidateState(direction, nowMs, score, evidence!!)
-            else candidate = candidate?.copy(score = score, evidence = evidence)
-            phase = if (candidate?.direction == direction) Phase.CANDIDATE else Phase.TRACKING
+            val existing = candidate
+            val newCandidate = if (existing == null || existing.direction != direction) {
+                CandidateState(direction, nowMs, score, evidence)
+            } else {
+                existing.copy(direction = direction, score = score, evidence = evidence)
+            }
+            candidate = newCandidate
+            phase = if (newCandidate.direction == direction) Phase.CANDIDATE else Phase.TRACKING
             return Decision(
                 phase = phase,
+                direction = direction,
                 score = score,
                 evidence = evidence,
                 heldMs = heldMs,
@@ -335,9 +326,6 @@ class SwipeIntentArbiter(
         )
         val efficiency = ramp(evidence.pathEfficiency, PATH_EFFICIENCY_MIN, 1f)
         val dominance = ramp(evidence.axisDominance, DOMINANCE_DIAGONAL, DOMINANCE_STRONG)
-        // A poorly resolved hand keeps at best half of the quality credit, because
-        // "MediaPipe is unsure" and "the hand is small in frame" are two different
-        // reasons to be cautious and only the first one is already in the score.
         val quality = ramp(evidence.trackingQuality, TRACKING_UNCERTAIN, TRACKING_SOLID) *
             (0.5f + 0.5f * evidence.landmarkResolution.coerceIn(0f, 1f))
         val noise = noisePenalty(evidence)
@@ -350,17 +338,16 @@ class SwipeIntentArbiter(
                 W_QUALITY * quality -
                 W_NOISE * noise
             )
-            .coerceIn(0f, 1f)
+            .takeIf { it.isFinite() }
+            ?.coerceIn(0f, 1f) ?: 0f
     }
 
     /**
-     * A penalty, not a veto, for motion that goes backwards: the share of steps that
-     * reversed against the claimed direction. Wandering is NOT charged here - the path
-     * efficiency and curvature terms already measure it, and charging it twice is how a
-     * score ends up needing superhuman evidence to commit.
+     * A penalty, not a veto, for motion that goes backwards: the share of moving steps
+     * that reversed against the claimed direction.
      */
     private fun noisePenalty(evidence: SwipeEvidence): Float {
-        val steps = (evidence.movingSteps + evidence.reversingSteps).coerceAtLeast(1)
+        val steps = evidence.movingSteps.coerceAtLeast(1)
         return (evidence.reversingSteps.toFloat() / steps).coerceIn(0f, 1f)
     }
 
@@ -442,6 +429,7 @@ class SwipeIntentArbiter(
     fun reset() {
         phase = Phase.NEUTRAL
         candidate = null
+        candidateDirection = null
         awaitingStillHand = false
         rearmCreditMs = 0L
         lastCommitMs = -1L
@@ -501,6 +489,7 @@ class SwipeIntentArbiter(
 
     private var phase: Phase = Phase.NEUTRAL
     private var candidate: CandidateState? = null
+    private var candidateDirection: SwipeDirection? = null
     private var awaitingStillHand: Boolean = false
     private var rearmCreditMs: Long = 0L
     private var lastCommitMs: Long = -1L

@@ -140,22 +140,32 @@ data class GestureEngineConfig(
         require(sensitivity in 0..100) { "Sensitivity must be 0-100, got $sensitivity" }
         require(poseDebounceFrames > 0) { "Pose debounce frames must be positive" }
         require(poseDebounceMs > 0) { "Pose debounce ms must be positive" }
-        require(fingerExtensionThreshold > 0f) { "Finger extension threshold must be positive" }
-        require(thumbExtensionAngleDeg > 0f) { "Thumb extension angle must be positive" }
-        require(pinchDistanceRatio > 0f) { "Pinch distance ratio must be positive" }
+        require(fingerExtensionThreshold.isFinite() && fingerExtensionThreshold > 0f) { "Finger extension threshold must be finite positive" }
+        require(thumbExtensionAngleDeg.isFinite() && thumbExtensionAngleDeg > 0f) { "Thumb extension angle must be finite positive" }
+        require(pinchDistanceRatio.isFinite() && pinchDistanceRatio > 0f) { "Pinch distance ratio must be finite positive" }
         require(swipeWindowMs > 0) { "Swipe window must be positive" }
-        require(swipeCandidateScore in 0f..1f) { "Swipe candidate score must be 0-1" }
-        require(swipeCommitScore in 0f..1f) { "Swipe commit score must be 0-1" }
+        require(swipeCandidateScore.isFinite() && swipeCandidateScore in 0f..1f) { "Swipe candidate score must be 0-1" }
+        require(swipeCommitScore.isFinite() && swipeCommitScore in 0f..1f) { "Swipe commit score must be 0-1" }
+        require(swipeCommitScore >= swipeCandidateScore) { "Swipe commit score must be >= candidate score" }
         require(armingDurationMs > 0) { "Arming duration must be positive" }
         require(cooldownDurationMs > 0) { "Cooldown duration must be positive" }
         require(autoDisarmTimeoutMs > 0) { "Auto-disarm timeout must be positive" }
         require(fistDisarmDurationMs > 0) { "Fist disarm duration must be positive" }
         require(swipeCooldownMs > 0) { "Swipe cooldown must be positive" }
         require(palmHomeHoldMs > 0) { "Palm home hold must be positive" }
-        require(thumbGestureMaxVelocity > 0f) { "Thumb gesture velocity must be positive" }
+        require(palmHomeMinHandSizeNormalized.isFinite() && palmHomeMinHandSizeNormalized >= 0f) {
+            "Palm home min hand size must be finite and non-negative"
+        }
+        require(palmHomeMaxCursorMovement.isFinite() && palmHomeMaxCursorMovement >= 0f) {
+            "Palm home max cursor movement must be finite and non-negative"
+        }
+        require(thumbGestureMaxVelocity.isFinite() && thumbGestureMaxVelocity > 0f) { "Thumb gesture velocity must be finite positive" }
         require(thumbGestureHoldMs >= 0) { "Thumb gesture hold must not be negative" }
         require(pinchConfirmMs >= 0) { "Pinch confirm must not be negative" }
         require(pinchReleaseConfirmMs >= 0) { "Pinch release confirm must not be negative" }
+        require(calibratedPinchRatio == null || (calibratedPinchRatio.isFinite() && calibratedPinchRatio > 0f)) {
+            "Calibrated pinch ratio must be null or finite positive"
+        }
     }
 
     /**
@@ -190,13 +200,16 @@ data class GestureEngineConfig(
      * swipe produces (see [MAX_ASKABLE_COMMIT_SCORE]).
      */
     fun scaledSwipeCandidateScore(): Float =
-        (swipeCandidateScore + sensitivityShift()).coerceIn(MIN_SWIPE_SCORE, MAX_SWIPE_SCORE)
+        (swipeCandidateScore + sensitivityShift()).coerceIn(
+            MIN_SWIPE_SCORE,
+            (MAX_ASKABLE_COMMIT_SCORE - MIN_SWIPE_SCORE_HYSTERESIS).coerceAtMost(MAX_SWIPE_SCORE),
+        )
 
     /** Commit level of the swipe intent score, keeping the candidate level's gap. */
     fun scaledSwipeCommitScore(): Float {
         val candidate = scaledSwipeCandidateScore()
         return maxOf(swipeCommitScore + sensitivityShift(), candidate + MIN_SWIPE_SCORE_HYSTERESIS)
-            .coerceIn(candidate, MAX_ASKABLE_COMMIT_SCORE)
+            .coerceIn((candidate + MIN_SWIPE_SCORE_HYSTERESIS).coerceAtMost(MAX_ASKABLE_COMMIT_SCORE), MAX_ASKABLE_COMMIT_SCORE)
     }
 
     /** How far one slider position moves both score levels; symmetric around 50. */

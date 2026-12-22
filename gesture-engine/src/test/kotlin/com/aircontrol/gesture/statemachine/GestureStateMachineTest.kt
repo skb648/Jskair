@@ -252,13 +252,17 @@ class GestureStateMachineTest {
     }
 
     @Test
-    fun `COOLDOWN transitions to DISARMED after duration if no hand`() {
+    fun `COOLDOWN transitions to ARMED after duration even on brief hand drop`() {
         armSystem()
         stateMachine.process(Pose.VICTORY, true, 2000L) // → EXECUTING
         stateMachine.process(Pose.NONE, true, 2001L) // → COOLDOWN
 
-        // After cooldown, no hand detected
+        // Single dropped frame right after cooldown ends must not break the auto-disarm grace window
         stateMachine.process(Pose.NONE, false, 2001L + config.cooldownDurationMs + 1L)
+        assertEquals(GestureEngineState.ARMED, stateMachine.currentState)
+
+        // Prolonged hand loss after returning to ARMED still disarms
+        stateMachine.process(Pose.NONE, false, 2001L + config.autoDisarmTimeoutMs + 1L)
         assertEquals(GestureEngineState.DISARMED, stateMachine.currentState)
     }
 
