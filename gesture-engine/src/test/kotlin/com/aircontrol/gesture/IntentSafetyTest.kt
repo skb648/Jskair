@@ -6,22 +6,39 @@ import com.aircontrol.gesture.model.GestureEvent
 import com.aircontrol.gesture.model.HandInput
 import com.aircontrol.gesture.model.Handedness
 import com.aircontrol.gesture.model.Landmark3D
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class IntentSafetyTest {
     @Test
-    fun `palm cursor move event is independent from index tip`() {
+    fun `palm cursor move event is independent from index tip`() = runTest {
         val engine = GestureEngine(GestureEngineConfig(armingDurationMs = 50L, poseDebounceFrames = 2))
         val events = mutableListOf<GestureEvent>()
+        val job = launch { engine.gestureEvents.toList(events) }
+        runCurrent()
 
-        val base = hand(0.45f, 0.35f)
-        engine.processFrame(base.copy(timestampMs = 100L))
-        engine.processFrame(base.copy(timestampMs = 150L))
-        engine.processFrame(base.copy(timestampMs = 220L))
+        val firstHand = hand(0.45f, 0.35f)
+        val movedIndexHand = hand(0.85f, 0.15f)
+        engine.processFrame(firstHand.copy(timestampMs = 100L))
+        engine.processFrame(firstHand.copy(timestampMs = 150L))
+        engine.processFrame(movedIndexHand.copy(timestampMs = 220L))
+        engine.processFrame(firstHand.copy(timestampMs = 260L))
+        runCurrent()
 
-        events += listOf()
-        assertTrue(engine.engineState.value == GestureEngineState.ARMED || engine.engineState.value == GestureEngineState.ARMING)
+        val moves = events.filterIsInstance<GestureEvent.CursorMoved>()
+        assertTrue("expected CursorMoved events during arming/armed", moves.size >= 2)
+        val first = moves.last { it.timestampMs == 220L }
+        val second = moves.last { it.timestampMs == 260L }
+        assertEquals(first.cursorX, second.cursorX, 1e-4f)
+        assertEquals(first.cursorY, second.cursorY, 1e-4f)
+        job.cancel()
     }
 
     @Test
