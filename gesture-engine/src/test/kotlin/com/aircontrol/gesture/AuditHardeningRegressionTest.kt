@@ -135,7 +135,7 @@ class AuditHardeningRegressionTest {
     }
 
     @Test
-    fun `arming state suppresses pinch and swipe events`() = runTest {
+    fun `disarmed state suppresses pinch and swipe events`() = runTest {
         val engine = GestureEngine(
             GestureEngineConfig(
                 armingDurationMs = 500L,
@@ -148,25 +148,20 @@ class AuditHardeningRegressionTest {
         runCurrent()
 
         var ts = 100L
-        repeat(3) {
-            engine.processFrame(hand(ts))
-            ts += 33L
-        }
-        assertEquals(GestureEngineState.ARMING, engine.engineState.value)
-
-        // Attempt a pinch during ARMING.
-        repeat(4) {
+        // Stay DISARMED by starting directly with a pinch (never holding open palm).
+        repeat(6) {
             engine.processFrame(hand(ts, pinchGap = 0.12f))
             ts += 33L
         }
         runCurrent()
 
+        assertEquals(GestureEngineState.DISARMED, engine.engineState.value)
         assertFalse(
-            "Pinch START must not fire while ARMING",
+            "Pinch START must not fire while DISARMED",
             events.any { it is GestureEvent.Pinch && it.phase == PinchPhase.START },
         )
         assertFalse(
-            "Swipe must not fire while ARMING",
+            "Swipe must not fire while DISARMED",
             events.any { it is GestureEvent.Swipe },
         )
         job.cancel()

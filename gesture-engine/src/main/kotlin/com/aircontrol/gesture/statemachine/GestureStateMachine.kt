@@ -245,7 +245,6 @@ class GestureStateMachine(config: GestureEngineConfig) {
         stateEntryTimeMs = 0L
         lastHandDetectedTimeMs = 0L
         hasLastHandDetected = false
-        handCurrentlyDetected = false
         fistHoldStartMs = 0L
         fistWasHeld = false
         currentFistLike = false
