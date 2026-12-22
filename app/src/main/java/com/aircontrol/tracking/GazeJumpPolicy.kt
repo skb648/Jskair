@@ -83,7 +83,7 @@ class GazeJumpPolicy(
 
         val holdAgeMs = if (lastAcceptedTs == NO_CLOCK || timestampMs == NO_CLOCK) -1L
         else (timestampMs - lastAcceptedTs).coerceAtLeast(0L)
-        if ((holdAgeMs >= maxHoldMs && heldFrames >= 1) || heldFrames >= maxHoldFrames) {
+        if (holdAgeMs >= maxHoldMs || heldFrames >= maxHoldFrames) {
             heldFrames = 0
             accept(predictedX, predictedY, irisX, irisY, timestampMs)
             return Decision(JumpOutcome.REPRIME, predictedX, predictedY, null)
