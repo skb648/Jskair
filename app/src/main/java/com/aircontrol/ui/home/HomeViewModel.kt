@@ -1,8 +1,9 @@
 package com.aircontrol.ui.home
 
-import android.content.Context
+import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.aircontrol.MainActivity
 import com.aircontrol.accessibility.ActionDispatcher
 import com.aircontrol.accessibility.GestureControlAccessibilityService
 import com.aircontrol.camera.CameraService
@@ -20,7 +21,6 @@ import com.aircontrol.runtime.PerfTelemetry
 import com.aircontrol.tracking.FaceTracker
 import com.aircontrol.tracking.HandTracker
 import dagger.hilt.android.lifecycle.HiltViewModel
-import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,7 +28,9 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import timber.log.Timber
 import javax.inject.Inject
@@ -66,7 +68,6 @@ class HomeViewModel @Inject constructor(
     private val faceTracker: FaceTracker,
     private val gestureDetector: GestureDetector,
     private val cursorController: CursorController,
-    @ApplicationContext private val appContext: Context,
     private val actionDispatcher: ActionDispatcher,
 ) : ViewModel() {
 
@@ -114,7 +115,6 @@ class HomeViewModel @Inject constructor(
         initialValue = ServiceState.OFF,
     )
 
-    // FIXED: Real hand detection instead of fake serviceState == ACTIVE
     private val _handDetected = MutableStateFlow(false)
     val handDetected: StateFlow<Boolean> = _handDetected
 
@@ -135,19 +135,22 @@ class HomeViewModel @Inject constructor(
     private val _lastActionLabel = MutableStateFlow("")
     val lastActionLabel: StateFlow<String> = _lastActionLabel.asStateFlow()
 
-    private var _sessionStats = MutableStateFlow(SessionStats())
-    val sessionStats: StateFlow<SessionStats> = _sessionStats
+    private val _sessionStats = MutableStateFlow(SessionStats())
+    val sessionStats: StateFlow<SessionStats> = _sessionStats.asStateFlow()
 
     private var uptimeJob: Job? = null
     private var handCollectJob: Job? = null
+    @Volatile private var sessionStartedAtMs: Long = 0L
 
     init {
         viewModelScope.launch {
             CameraService.isRunning.collect { running ->
                 if (running) {
+                    sessionStartedAtMs = SystemClock.elapsedRealtime()
                     startUptimeTimer()
                     startHandDetectionCollection()
                 } else {
+                    sessionStartedAtMs = 0L
                     stopUptimeTimer()
                     stopHandDetectionCollection()
                     _sessionStats.value = SessionStats()
@@ -161,9 +164,7 @@ class HomeViewModel @Inject constructor(
 
         viewModelScope.launch {
             actionDispatcher.dispatchedEvents.collect { actionName ->
-                _sessionStats.value = _sessionStats.value.copy(
-                    gesturesExecuted = _sessionStats.value.gesturesExecuted + 1,
-                )
+                _sessionStats.update { it.copy(gesturesExecuted = it.gesturesExecuted + 1) }
                 _lastActionLabel.value = actionName.replace('_', ' ')
             }
         }
@@ -218,40 +219,43 @@ class HomeViewModel @Inject constructor(
         uptimeJob = viewModelScope.launch {
             while (true) {
                 delay(500L)
-                val snap = PerfTelemetry.snapshot()
-                val prefs = userPreferences.value
-                val eyeMode = prefs.eyeTrackingEnabled
-                // Truthful delegate reporting: report actual initialized tracker delegate or UNINITIALIZED (never guess "GPU").
-                val delegate = when {
-                    eyeMode && faceTracker.isInitialized() -> faceTracker.activeDelegate
-                    handTracker.isInitialized() -> handTracker.activeDelegate
-                    eyeMode -> snap.faceDelegate
-                    else -> snap.handDelegate
+                if (MainActivity.isVisible) {
+                    val snap = PerfTelemetry.snapshot()
+                    val prefs = userPreferences.value
+                    val eyeMode = prefs.eyeTrackingEnabled
+                    val delegate = when {
+                        eyeMode && faceTracker.isInitialized() -> faceTracker.activeDelegate
+                        handTracker.isInitialized() -> handTracker.activeDelegate
+                        eyeMode -> snap.faceDelegate
+                        else -> snap.handDelegate
+                    }
+                    val inferMs = if (eyeMode && snap.faceInferAvgMs > 0L) {
+                        snap.faceInferAvgMs
+                    } else {
+                        snap.handInferAvgMs
+                    }
+                    val stageAgeMs = when {
+                        snap.cursorDispatchAgeP50Ms > 0L -> snap.cursorDispatchAgeP50Ms
+                        eyeMode && snap.faceResultAgeP50Ms > 0L -> snap.faceResultAgeP50Ms
+                        snap.handResultAgeP50Ms > 0L -> snap.handResultAgeP50Ms
+                        else -> (snap.conversionAvgMs + inferMs).coerceAtLeast(0L)
+                    }
+                    _liveTelemetry.value = LivePipelineTelemetry(
+                        activeDelegate = delegate,
+                        actualFps = snap.actualFps.toInt(),
+                        configuredFps = if (snap.configuredFps > 0) snap.configuredFps else prefs.analysisFps,
+                        handResultFps = snap.handResultFps.toInt(),
+                        faceResultFps = snap.faceResultFps.toInt(),
+                        inferenceMs = inferMs,
+                        photonToCursorMs = stageAgeMs,
+                    )
+                    val startMs = sessionStartedAtMs
+                    if (startMs > 0L) {
+                        val elapsedSec = ((SystemClock.elapsedRealtime() - startMs) / 1_000L).coerceAtLeast(0L)
+                        _sessionStats.update { it.copy(uptimeSeconds = elapsedSec) }
+                    }
                 }
-                val inferMs = if (eyeMode && snap.faceInferAvgMs > 0L) {
-                    snap.faceInferAvgMs
-                } else {
-                    snap.handInferAvgMs
-                }
-                val stageAgeMs = when {
-                    snap.cursorDispatchAgeP50Ms > 0L -> snap.cursorDispatchAgeP50Ms
-                    eyeMode && snap.faceResultAgeP50Ms > 0L -> snap.faceResultAgeP50Ms
-                    snap.handResultAgeP50Ms > 0L -> snap.handResultAgeP50Ms
-                    else -> (snap.conversionAvgMs + inferMs).coerceAtLeast(0L)
-                }
-                _liveTelemetry.value = LivePipelineTelemetry(
-                    activeDelegate = delegate,
-                    actualFps = snap.actualFps.toInt(),
-                    configuredFps = if (snap.configuredFps > 0) snap.configuredFps else prefs.analysisFps,
-                    handResultFps = snap.handResultFps.toInt(),
-                    faceResultFps = snap.faceResultFps.toInt(),
-                    inferenceMs = inferMs,
-                    photonToCursorMs = stageAgeMs,
-                )
                 delay(500L)
-                _sessionStats.value = _sessionStats.value.copy(
-                    uptimeSeconds = _sessionStats.value.uptimeSeconds + 1,
-                )
             }
         }
     }
@@ -265,7 +269,6 @@ class HomeViewModel @Inject constructor(
         Timber.d("Toggling gestures: %s", enabled)
         viewModelScope.launch {
             permissionsManager.refreshAllPermissions()
-            kotlinx.coroutines.yield()
             val perms = permissionStates.value
 
             if (enabled && !perms.allGranted) {
@@ -325,7 +328,7 @@ class HomeViewModel @Inject constructor(
 
     private fun syncTrackingServiceWithSettings() {
         viewModelScope.launch {
-            val prefs = userPreferences.value
+            val prefs = settingsRepository.userPreferences.first()
             val perms = permissionStates.value
             when {
                 prefs.gesturesEnabled && perms.allGranted && !serviceManager.isTracking() -> {

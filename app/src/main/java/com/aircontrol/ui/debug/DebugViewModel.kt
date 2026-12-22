@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Matrix
+import android.os.SystemClock
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
@@ -17,6 +18,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.aircontrol.camera.CameraService
+import com.aircontrol.di.ApplicationScope
 import com.aircontrol.gesture.model.GestureEngineState
 import com.aircontrol.gesture.model.GestureEvent
 import com.aircontrol.gesture.model.Pose
@@ -24,10 +26,14 @@ import com.aircontrol.gesture.detection.DynamicGestureDetector
 import com.aircontrol.gestures.GestureDetector
 import com.aircontrol.tracking.HandFrame
 import com.aircontrol.tracking.HandTracker
+import com.aircontrol.ui.Suppression
 import com.aircontrol.util.CrashGuard
 import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.framework.image.MPImage
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -36,9 +42,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 
 /**
@@ -57,6 +64,7 @@ class DebugViewModel @Inject constructor(
     private val handTracker: HandTracker,
     private val gestureDetector: GestureDetector,
     private val cameraServiceManager: com.aircontrol.service.CameraServiceManager,
+    @ApplicationScope private val applicationScope: CoroutineScope,
 ) : ViewModel() {
 
     private val _handFrame = MutableStateFlow(HandFrame.EMPTY)
@@ -120,8 +128,10 @@ class DebugViewModel @Inject constructor(
     @Volatile private var reusableDebugBitmap: Bitmap? = null
     private var debugBitmapWidth: Int = 0
     private var debugBitmapHeight: Int = 0
-    private val debugFrameInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val debugFrameInFlight = AtomicBoolean(false)
     @Volatile private var debugFrameIdle: CompletableDeferred<Unit> = CompletableDeferred(Unit)
+    private val suppressionHeld = AtomicBoolean(false)
+    private val handoffLaunched = AtomicBoolean(false)
 
     // Camera management
     private val analysisExecutor = Executors.newSingleThreadExecutor { r ->
@@ -130,10 +140,11 @@ class DebugViewModel @Inject constructor(
     private var cameraProvider: ProcessCameraProvider? = null
     private var wasServiceRunning = false
     private val trackingJobs: MutableList<Job> = mutableListOf()
-    private val isPreviewBound = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val isPreviewBound = AtomicBoolean(false)
 
     // Perf audit P4: the bind coroutine, cancellable from stopTracking.
     private var bindJob: Job? = null
+    private var initTrackerJob: Job? = null
 
     /**
      * Starts tracking: stops CameraService if running, then initializes HandTracker
@@ -142,8 +153,12 @@ class DebugViewModel @Inject constructor(
     fun startTracking(context: Context) {
         if (_isServiceRunning.value) return
 
+        handoffLaunched.set(false)
         // Declare exclusive ownership before requesting the handoff. The
         // accessibility watchdog must not race this stop with a revive.
+        if (suppressionHeld.compareAndSet(false, true)) {
+            Suppression.acquire()
+        }
         cameraServiceManager.autoReviveEnabled = false
         wasServiceRunning = CameraService.serviceState.value.actualState != com.aircontrol.camera.TrackingState.STOPPED
         if (wasServiceRunning) {
@@ -151,17 +166,18 @@ class DebugViewModel @Inject constructor(
             Timber.d("Debug screen requested the CameraService handoff")
         }
 
-        // Perf audit P3: the tracker init (asset load + native model creation)
-        // used to run here on the MAIN thread — proven by the logcat line
-        // "7847:7847 W/HandTrackerImpl HandTracker already initialized".
-        viewModelScope.launch(Dispatchers.Default) { handTracker.initialize() }
+        // Perf audit P3: tracker init runs off the main thread and is tracked so failures are logged.
+        initTrackerJob?.cancel()
+        initTrackerJob = viewModelScope.launch(Dispatchers.Default) {
+            try {
+                handTracker.initialize()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.e(e, "Failed to initialize HandTracker for debug screen")
+            }
+        }
         _isServiceRunning.value = true
-
-        // This screen binds the camera itself. Without this the accessibility
-        // watchdog - which exists to revive a dead session - would start
-        // CameraService again a few seconds later and steal the camera away from
-        // the very screen used to diagnose tracking problems.
-        cameraServiceManager.autoReviveEnabled = false
 
         // Guard counters on their own ticker: a pipeline that stopped producing frames is
         // exactly the case where "how many collectors died?" matters, so this cannot hang off
@@ -185,7 +201,7 @@ class DebugViewModel @Inject constructor(
 
                 // Measure FPS using 1-second windows
                 frameCount++
-                val now = System.currentTimeMillis()
+                val now = SystemClock.elapsedRealtime()
                 if (lastFpsMeasureTimeMs == 0L) {
                     lastFpsMeasureTimeMs = now
                 } else if (now - lastFpsMeasureTimeMs >= 1000L) {
@@ -264,10 +280,16 @@ class DebugViewModel @Inject constructor(
         // the debug camera and leaving the screen blind (logcat 15:10:09).
         bindJob?.cancel()
         bindJob = viewModelScope.launch {
-            awaitCameraServiceStopped(SERVICE_STOP_WAIT_TIMEOUT_MS)
-            if (!isPreviewBound.get() || !_isServiceRunning.value) return@launch
+            if (!awaitCameraServiceStopped(SERVICE_STOP_WAIT_TIMEOUT_MS)) {
+                isPreviewBound.set(false)
+                return@launch
+            }
+            if (!isPreviewBound.get() || !_isServiceRunning.value) {
+                isPreviewBound.set(false)
+                return@launch
+            }
 
-            val context = previewView.context
+            val context = previewView.context.applicationContext
             val provider = withContext(Dispatchers.Default) {
                 runCatching { ProcessCameraProvider.getInstance(context).get() }.getOrNull()
             }
@@ -276,7 +298,10 @@ class DebugViewModel @Inject constructor(
                 Timber.e("Could not obtain the camera provider for the debug screen")
                 return@launch
             }
-            if (!isPreviewBound.get() || !_isServiceRunning.value) return@launch
+            if (!isPreviewBound.get() || !_isServiceRunning.value) {
+                isPreviewBound.set(false)
+                return@launch
+            }
             cameraProvider = provider
 
             withContext(Dispatchers.Main.immediate) {
@@ -319,6 +344,9 @@ class DebugViewModel @Inject constructor(
                     )
 
                     Timber.i("Debug camera bound successfully")
+                } catch (e: CancellationException) {
+                    isPreviewBound.set(false)
+                    throw e
                 } catch (e: Exception) {
                     isPreviewBound.set(false)
                     Timber.e(e, "Failed to bind debug camera")
@@ -331,15 +359,15 @@ class DebugViewModel @Inject constructor(
      * Suspends until [CameraService] reports itself stopped (or the timeout
      * expires). Polls cheap companion state — no binder calls.
      */
-    private suspend fun awaitCameraServiceStopped(timeoutMs: Long) {
-        if (CameraService.serviceState.value.actualState == com.aircontrol.camera.TrackingState.STOPPED) return
-        val deadline = android.os.SystemClock.elapsedRealtime() + timeoutMs
-        while (android.os.SystemClock.elapsedRealtime() < deadline) {
-            if (CameraService.serviceState.value.actualState == com.aircontrol.camera.TrackingState.STOPPED) return
+    private suspend fun awaitCameraServiceStopped(timeoutMs: Long): Boolean {
+        if (CameraService.serviceState.value.actualState == com.aircontrol.camera.TrackingState.STOPPED) return true
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (CameraService.serviceState.value.actualState == com.aircontrol.camera.TrackingState.STOPPED) return true
             delay(25L)
         }
         Timber.e("CameraService did not reach STOPPED before debug handoff timeout; refusing camera overlap")
-        throw IllegalStateException("camera ownership handoff did not complete")
+        return false
     }
 
     private fun processDebugFrame(imageProxy: ImageProxy) {
@@ -377,13 +405,12 @@ class DebugViewModel @Inject constructor(
             val (mpImage, bitmap) = converted
             ownedBitmap = bitmap
             ownedMpImage = mpImage
-            val accepted = handTracker.processFrame(mpImage, android.os.SystemClock.elapsedRealtime()) {
+            val accepted = handTracker.processFrame(mpImage, SystemClock.elapsedRealtime()) {
                 // MediaPipe has finished reading the pixels. Only now may the
                 // MPImage be closed and the bitmap returned to the idle pool.
                 complete()
             }
             if (!accepted) {
-                runCatching { mpImage.close() }
                 complete()
             }
         } catch (e: Throwable) {
@@ -395,13 +422,16 @@ class DebugViewModel @Inject constructor(
     }
 
     private fun imageProxyToMPImage(imageProxy: ImageProxy): Pair<MPImage, Bitmap>? {
+        var rawBitmap: Bitmap? = null
+        var targetBitmap: Bitmap? = null
         return try {
-            val rawBitmap = imageProxy.toBitmap()
+            val raw = imageProxy.toBitmap()
+            rawBitmap = raw
             val rotationDegrees = imageProxy.imageInfo.rotationDegrees
-            val targetWidth = if (rotationDegrees == 90 || rotationDegrees == 270) rawBitmap.height else rawBitmap.width
-            val targetHeight = if (rotationDegrees == 90 || rotationDegrees == 270) rawBitmap.width else rawBitmap.height
+            val targetWidth = if (rotationDegrees == 90 || rotationDegrees == 270) raw.height else raw.width
+            val targetHeight = if (rotationDegrees == 90 || rotationDegrees == 270) raw.width else raw.height
 
-            val targetBitmap = synchronized(this) {
+            val target = synchronized(this) {
                 val cached = reusableDebugBitmap
                 if (cached != null && !cached.isRecycled &&
                     debugBitmapWidth == targetWidth && debugBitmapHeight == targetHeight
@@ -418,21 +448,28 @@ class DebugViewModel @Inject constructor(
                     debugBitmapHeight = targetHeight
                 }
             }
+            targetBitmap = target
 
             val matrix = Matrix()
             when (rotationDegrees) {
-                90 -> { matrix.postRotate(90f); matrix.postTranslate(rawBitmap.height.toFloat(), 0f) }
-                180 -> { matrix.postRotate(180f); matrix.postTranslate(rawBitmap.width.toFloat(), rawBitmap.height.toFloat()) }
-                270 -> { matrix.postRotate(270f); matrix.postTranslate(0f, rawBitmap.width.toFloat()) }
+                90 -> { matrix.postRotate(90f); matrix.postTranslate(raw.height.toFloat(), 0f) }
+                180 -> { matrix.postRotate(180f); matrix.postTranslate(raw.width.toFloat(), raw.height.toFloat()) }
+                270 -> { matrix.postRotate(270f); matrix.postTranslate(0f, raw.width.toFloat()) }
             }
             matrix.postScale(-1f, 1f, targetWidth / 2f, targetHeight / 2f)
-            val canvas = android.graphics.Canvas(targetBitmap)
+            val canvas = android.graphics.Canvas(target)
             canvas.drawColor(android.graphics.Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
-            canvas.drawBitmap(rawBitmap, matrix, null)
-            BitmapImageBuilder(targetBitmap).build() to targetBitmap
+            canvas.drawBitmap(raw, matrix, null)
+            BitmapImageBuilder(target).build() to target
         } catch (e: Throwable) {
             Timber.e(e, "Error converting debug ImageProxy to MPImage")
             null
+        } finally {
+            rawBitmap?.let { raw ->
+                if (raw !== targetBitmap && !raw.isRecycled) {
+                    raw.recycle()
+                }
+            }
         }
     }
 
@@ -440,6 +477,8 @@ class DebugViewModel @Inject constructor(
         // Perf audit P4: cancel a pending bind so it cannot land after dispose.
         bindJob?.cancel()
         bindJob = null
+        initTrackerJob?.cancel()
+        initTrackerJob = null
         try {
             cameraProvider?.unbindAll()
         } catch (e: Exception) {
@@ -461,20 +500,50 @@ class DebugViewModel @Inject constructor(
         _isServiceRunning.value = false
 
         // Complete the exclusive handoff only after the last asynchronous
-        // MediaPipe submission has released its MPImage/bitmap. No fixed delay
-        // is used; the completion callback is the synchronization point.
+        // MediaPipe submission has released its MPImage/bitmap. Run on
+        // applicationScope because viewModelScope is cancelled as soon as this
+        // screen finishes popping.
         val idleAtStop = debugFrameIdle
-        viewModelScope.launch {
-            runCatching { idleAtStop.await() }
-            cameraServiceManager.autoReviveEnabled = true
-            if (wasServiceRunning) {
-                cameraServiceManager.startTracking()
-                Timber.d("Debug camera closed; requested CameraService handoff back")
+        val shouldRestart = wasServiceRunning
+        wasServiceRunning = false
+        if (handoffLaunched.compareAndSet(false, true)) {
+            applicationScope.launch {
+                try {
+                    withTimeoutOrNull(3_000L) { idleAtStop.await() }
+                    if (shouldRestart) {
+                        cameraServiceManager.startTracking()
+                        Timber.d("Debug camera closed; requested CameraService handoff back")
+                    }
+                } finally {
+                    cameraServiceManager.autoReviveEnabled = true
+                    if (suppressionHeld.compareAndSet(true, false)) {
+                        Suppression.release()
+                    }
+                }
             }
         }
     }
 
     override fun onCleared() {
+        bindJob?.cancel()
+        bindJob = null
+        initTrackerJob?.cancel()
+        initTrackerJob = null
+        trackingJobs.forEach { it.cancel() }
+        trackingJobs.clear()
+        try {
+            cameraProvider?.unbindAll()
+        } catch (e: Exception) {
+            Timber.e(e, "Error unbinding debug camera in onCleared")
+        }
+        cameraProvider = null
+        isPreviewBound.set(false)
+        if (handoffLaunched.compareAndSet(false, true)) {
+            cameraServiceManager.autoReviveEnabled = true
+            if (suppressionHeld.compareAndSet(true, false)) {
+                Suppression.release()
+            }
+        }
         super.onCleared()
         // Do not recycle a bitmap here. A late MediaPipe callback may still be
         // holding the last debug lease; letting it become GC-managed is safer

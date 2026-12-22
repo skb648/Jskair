@@ -30,6 +30,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import timber.log.Timber
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -204,6 +205,9 @@ class SettingsRepositoryImpl @Inject constructor(
     }
 
     override suspend fun updateCalibrationData(handSizeMm: Float, pinchDistanceMm: Float) {
+        require(handSizeMm.isFinite() && handSizeMm > 0f && pinchDistanceMm.isFinite() && pinchDistanceMm > 0f) {
+            "Invalid calibration dimensions: handSizeMm=$handSizeMm pinchDistanceMm=$pinchDistanceMm"
+        }
         dataStore.edit { preferences ->
             preferences[PreferencesKeys.CALIBRATED_HAND_SIZE_MM] = handSizeMm
             preferences[PreferencesKeys.CALIBRATED_PINCH_DISTANCE_MM] = pinchDistanceMm
@@ -299,6 +303,14 @@ class SettingsRepositoryImpl @Inject constructor(
         Timber.d("Updated blinkClickEnabled: %s", enabled)
     }
 
+    override suspend fun updateBlinkAndEyeTracking(blinkEnabled: Boolean, eyeTrackingEnabled: Boolean) {
+        dataStore.edit { preferences ->
+            preferences[PreferencesKeys.BLINK_CLICK_ENABLED] = blinkEnabled
+            preferences[PreferencesKeys.EYE_TRACKING_ENABLED] = eyeTrackingEnabled
+        }
+        Timber.d("Updated blinkClickEnabled=%s eyeTrackingEnabled=%s", blinkEnabled, eyeTrackingEnabled)
+    }
+
     override suspend fun updateBlinkWindowMs(durationMs: Int) {
         val clamped = durationMs.coerceIn(150, 500)
         dataStore.edit { preferences ->
@@ -351,19 +363,48 @@ class SettingsRepositoryImpl @Inject constructor(
             }
 
         dataStore.edit { preferences ->
-            val currentConfig = mapGestureMapConfig(preferences)
-            val updatedEntries = currentConfig.entries.map { entry ->
-                if (entry.key == key) {
-                    entry.copy(action = parsedAction)
-                } else {
-                    entry
+            val currentConfig = mapGestureMapConfig(preferences, scheduleMigration = false)
+            val updatedEntries = if (currentConfig.entries.any { it.key == key }) {
+                currentConfig.entries.map { entry ->
+                    if (entry.key == key) entry.copy(action = parsedAction) else entry
                 }
+            } else {
+                currentConfig.entries
             }
             val updatedConfig = currentConfig.copy(entries = updatedEntries)
             preferences[PreferencesKeys.GESTURE_MAP_JSON] = serializeGestureMap(updatedConfig)
             preferences[PreferencesKeys.GESTURE_MAP_VERSION] = updatedConfig.schemaVersion
         }
         Timber.d("Updated gesture action: %s → %s", key, parsedAction)
+    }
+
+    override suspend fun swapGestureActions(keyA: String, keyB: String) {
+        if (keyA == keyB) return
+        dataStore.edit { preferences ->
+            val currentConfig = mapGestureMapConfig(preferences, scheduleMigration = false)
+            val entryA = currentConfig.entries.find { it.key == keyA } ?: return@edit
+            val entryB = currentConfig.entries.find { it.key == keyB } ?: return@edit
+            val updatedEntries = currentConfig.entries.map { entry ->
+                when (entry.key) {
+                    keyA -> entry.copy(action = entryB.action)
+                    keyB -> entry.copy(action = entryA.action)
+                    else -> entry
+                }
+            }
+            val updatedConfig = currentConfig.copy(entries = updatedEntries)
+            preferences[PreferencesKeys.GESTURE_MAP_JSON] = serializeGestureMap(updatedConfig)
+            preferences[PreferencesKeys.GESTURE_MAP_VERSION] = updatedConfig.schemaVersion
+        }
+        Timber.d("Swapped gesture actions: %s <-> %s", keyA, keyB)
+    }
+
+    override suspend fun replaceGestureMap(config: GestureMapConfig) {
+        val migrated = GestureMapConfig.migrate(config)
+        dataStore.edit { preferences ->
+            preferences[PreferencesKeys.GESTURE_MAP_JSON] = serializeGestureMap(migrated)
+            preferences[PreferencesKeys.GESTURE_MAP_VERSION] = migrated.schemaVersion
+        }
+        Timber.d("Replaced gesture map (%d entries)", migrated.entries.size)
     }
 
     override suspend fun resetGestureMapToDefaults() {
@@ -396,12 +437,15 @@ class SettingsRepositoryImpl @Inject constructor(
         dataStore.edit { preferences ->
             val current = (preferences[PreferencesKeys.CUSTOM_GESTURES_JSON]
                 ?.let { deserializeCustomGestures(it) } ?: emptyList()).toMutableList()
-            if (current.none { it.id == gesture.id }) {
+            val index = current.indexOfFirst { it.id == gesture.id }
+            if (index >= 0) {
+                Timber.w("Duplicate gesture ID, replacing: %s", gesture.id)
+                current[index] = gesture
+            } else if (current.size < MAX_CUSTOM_GESTURES) {
                 current.add(gesture)
             } else {
-                Timber.w("Duplicate gesture ID, replacing: %s", gesture.id)
-                val index = current.indexOfFirst { it.id == gesture.id }
-                if (index >= 0) current[index] = gesture else current.add(gesture)
+                Timber.w("Custom gesture limit reached (%d); ignoring add for %s", MAX_CUSTOM_GESTURES, gesture.id)
+                return@edit
             }
             preferences[PreferencesKeys.CUSTOM_GESTURES_JSON] = serializeCustomGestures(current)
         }
@@ -455,88 +499,105 @@ class SettingsRepositoryImpl @Inject constructor(
         Timber.d("Updated swipeRequiresOpenHand: %s", enabled)
     }
 
-    private fun mapPreferences(preferences: Preferences): UserPreferences = UserPreferences(
-        gesturesEnabled = preferences[PreferencesKeys.GESTURES_ENABLED] ?: true,
-        sensitivity = preferences[PreferencesKeys.SENSITIVITY] ?: 70,
-        handPreference = preferences[PreferencesKeys.HAND_PREFERENCE]
-            ?.let { stored -> runCatching { HandPreference.valueOf(stored) }.getOrNull() }
-            ?: HandPreference.ANY,
-        analysisFps = preferences[PreferencesKeys.ANALYSIS_FPS] ?: DEFAULT_FPS,
-        cursorEnabled = preferences[PreferencesKeys.CURSOR_ENABLED] ?: true,
-        hapticFeedback = preferences[PreferencesKeys.HAPTIC_FEEDBACK] ?: true,
-        onboardingCompleted = preferences[PreferencesKeys.ONBOARDING_COMPLETED] ?: false,
-        cursorSpeed = preferences[PreferencesKeys.CURSOR_SPEED] ?: 50,
-        holdDuration = preferences[PreferencesKeys.HOLD_DURATION] ?: 600,
-        batterySaver = preferences[PreferencesKeys.BATTERY_SAVER] ?: false,
-        startOnBoot = preferences[PreferencesKeys.START_ON_BOOT] ?: false,
-        statusPillEnabled = preferences[PreferencesKeys.STATUS_PILL_ENABLED] ?: true, // Fix (verified E2): pill defaults ON
-        calibratedHandSizeMm = preferences[PreferencesKeys.CALIBRATED_HAND_SIZE_MM] ?: 0f,
-        calibratedPinchDistanceMm = preferences[PreferencesKeys.CALIBRATED_PINCH_DISTANCE_MM] ?: 0f,
-        isCalibrated = preferences[PreferencesKeys.IS_CALIBRATED] ?: false,
-        dwellEnabled = preferences[PreferencesKeys.DWELL_ENABLED] ?: false,
-        dwellDurationMs = preferences[PreferencesKeys.DWELL_DURATION_MS] ?: 800,
-        stationaryClickEnabled = preferences[PreferencesKeys.STATIONARY_CLICK_ENABLED] ?: true,
-        palmHomeEnabled = preferences[PreferencesKeys.PALM_HOME_ENABLED] ?: false,
-        // Fix A-11: on by default. "The page scrolled when I only moved the
-        // pointer" was the most common accidental action.
-        swipeRequiresOpenHand = preferences[PreferencesKeys.SWIPE_REQUIRES_OPEN_HAND] ?: true,
-        invertScrollDirection = preferences[PreferencesKeys.INVERT_SCROLL_DIRECTION] ?: false,
-        sitBackMode = preferences[PreferencesKeys.SIT_BACK_MODE] ?: false,
-        reducedMotion = preferences[PreferencesKeys.REDUCED_MOTION] ?: false,
-        cursorGain = preferences[PreferencesKeys.CURSOR_GAIN] ?: 50,
-        eyeTrackingEnabled = preferences[PreferencesKeys.EYE_TRACKING_ENABLED] ?: false,
-        gazeSensitivity = preferences[PreferencesKeys.GAZE_SENSITIVITY] ?: 50,
-        gazeInvertX = preferences[PreferencesKeys.GAZE_INVERT_X] ?: true,
-        blinkClickEnabled = preferences[PreferencesKeys.BLINK_CLICK_ENABLED] ?: false,
-        blinkWindowMs = preferences[PreferencesKeys.BLINK_WINDOW_MS] ?: 250,
-        nativeHidMouseEnabled = preferences[PreferencesKeys.NATIVE_HID_MOUSE_ENABLED] ?: false,
-        gazeCalibration = preferences[PreferencesKeys.GAZE_CALIBRATION] ?: "",
-        personalizedGazeCalibration = preferences[PreferencesKeys.PERSONALIZED_GAZE_CALIBRATION] ?: "",
-        cursorResponseProfile = preferences[PreferencesKeys.CURSOR_RESPONSE_PROFILE]
-            ?.let { stored -> runCatching { CursorResponseProfile.valueOf(stored) }.getOrNull() }
-            ?: CursorResponseProfile.BALANCED,
-        gpuAccelerationEnabled = resolveGpuAcceleration(preferences),
-    )
+    private fun mapPreferences(preferences: Preferences): UserPreferences {
+        val rawFps = preferences[PreferencesKeys.ANALYSIS_FPS] ?: DEFAULT_FPS
+        val handSize = preferences[PreferencesKeys.CALIBRATED_HAND_SIZE_MM] ?: 0f
+        val pinchDist = preferences[PreferencesKeys.CALIBRATED_PINCH_DISTANCE_MM] ?: 0f
+        val safeHandSize = if (handSize.isFinite() && handSize >= 0f) handSize else 0f
+        val safePinchDist = if (pinchDist.isFinite() && pinchDist >= 0f) pinchDist else 0f
+        return UserPreferences(
+            gesturesEnabled = preferences[PreferencesKeys.GESTURES_ENABLED] ?: true,
+            sensitivity = (preferences[PreferencesKeys.SENSITIVITY] ?: 70).coerceIn(0, 100),
+            handPreference = preferences[PreferencesKeys.HAND_PREFERENCE]
+                ?.let { stored -> runCatching { HandPreference.valueOf(stored) }.getOrNull() }
+                ?: HandPreference.ANY,
+            analysisFps = if (rawFps in VALID_FPS_SET) rawFps else DEFAULT_FPS,
+            cursorEnabled = preferences[PreferencesKeys.CURSOR_ENABLED] ?: true,
+            hapticFeedback = preferences[PreferencesKeys.HAPTIC_FEEDBACK] ?: true,
+            onboardingCompleted = preferences[PreferencesKeys.ONBOARDING_COMPLETED] ?: false,
+            cursorSpeed = (preferences[PreferencesKeys.CURSOR_SPEED] ?: 50).coerceIn(1, 100),
+            holdDuration = (preferences[PreferencesKeys.HOLD_DURATION] ?: 600).coerceIn(200, 2000),
+            batterySaver = preferences[PreferencesKeys.BATTERY_SAVER] ?: false,
+            startOnBoot = preferences[PreferencesKeys.START_ON_BOOT] ?: false,
+            statusPillEnabled = preferences[PreferencesKeys.STATUS_PILL_ENABLED] ?: true, // Fix (verified E2): pill defaults ON
+            calibratedHandSizeMm = safeHandSize,
+            calibratedPinchDistanceMm = safePinchDist,
+            isCalibrated = (preferences[PreferencesKeys.IS_CALIBRATED] ?: false) &&
+                safeHandSize > 0f && safePinchDist > 0f,
+            dwellEnabled = preferences[PreferencesKeys.DWELL_ENABLED] ?: false,
+            dwellDurationMs = (preferences[PreferencesKeys.DWELL_DURATION_MS] ?: 800).coerceIn(400, 3000),
+            stationaryClickEnabled = preferences[PreferencesKeys.STATIONARY_CLICK_ENABLED] ?: true,
+            palmHomeEnabled = preferences[PreferencesKeys.PALM_HOME_ENABLED] ?: false,
+            // Fix A-11: on by default. "The page scrolled when I only moved the
+            // pointer" was the most common accidental action.
+            swipeRequiresOpenHand = preferences[PreferencesKeys.SWIPE_REQUIRES_OPEN_HAND] ?: true,
+            invertScrollDirection = preferences[PreferencesKeys.INVERT_SCROLL_DIRECTION] ?: false,
+            sitBackMode = preferences[PreferencesKeys.SIT_BACK_MODE] ?: false,
+            reducedMotion = preferences[PreferencesKeys.REDUCED_MOTION] ?: false,
+            cursorGain = (preferences[PreferencesKeys.CURSOR_GAIN] ?: 50).coerceIn(0, 100),
+            eyeTrackingEnabled = preferences[PreferencesKeys.EYE_TRACKING_ENABLED] ?: false,
+            gazeSensitivity = (preferences[PreferencesKeys.GAZE_SENSITIVITY] ?: 50).coerceIn(0, 100),
+            gazeInvertX = preferences[PreferencesKeys.GAZE_INVERT_X] ?: true,
+            blinkClickEnabled = preferences[PreferencesKeys.BLINK_CLICK_ENABLED] ?: false,
+            blinkWindowMs = (preferences[PreferencesKeys.BLINK_WINDOW_MS] ?: 250).coerceIn(150, 500),
+            nativeHidMouseEnabled = preferences[PreferencesKeys.NATIVE_HID_MOUSE_ENABLED] ?: false,
+            gazeCalibration = preferences[PreferencesKeys.GAZE_CALIBRATION] ?: "",
+            personalizedGazeCalibration = preferences[PreferencesKeys.PERSONALIZED_GAZE_CALIBRATION] ?: "",
+            cursorResponseProfile = preferences[PreferencesKeys.CURSOR_RESPONSE_PROFILE]
+                ?.let { stored -> runCatching { CursorResponseProfile.valueOf(stored) }.getOrNull() }
+                ?: CursorResponseProfile.BALANCED,
+            gpuAccelerationEnabled = resolveGpuAcceleration(preferences),
+        )
+    }
+
+    private val gpuMigrationScheduled = AtomicBoolean(false)
+    private val gestureMapMigrationScheduled = AtomicBoolean(false)
 
     private fun resolveGpuAcceleration(preferences: Preferences): Boolean {
         val storedGpu = preferences[PreferencesKeys.GPU_ACCELERATION_ENABLED]
         val migrated = preferences[PreferencesKeys.GPU_DEFAULT_MIGRATED_V2] ?: false
         if (!migrated && storedGpu == true) {
-            applicationScope.launch {
-                dataStore.edit { prefs ->
-                    prefs[PreferencesKeys.GPU_ACCELERATION_ENABLED] = false
-                    prefs[PreferencesKeys.GPU_DEFAULT_MIGRATED_V2] = true
+            if (gpuMigrationScheduled.compareAndSet(false, true)) {
+                applicationScope.launch {
+                    runCatching {
+                        dataStore.edit { prefs ->
+                            prefs[PreferencesKeys.GPU_ACCELERATION_ENABLED] = false
+                            prefs[PreferencesKeys.GPU_DEFAULT_MIGRATED_V2] = true
+                        }
+                        Timber.i("Migrated legacy gpu_acceleration_enabled=true to safe CPU default")
+                    }.onFailure {
+                        gpuMigrationScheduled.set(false)
+                        Timber.w(it, "Failed to persist GPU default migration")
+                    }
                 }
-                Timber.i("Migrated legacy gpu_acceleration_enabled=true to safe CPU default")
             }
             return false
         }
         return storedGpu ?: false
     }
 
-    private fun mapGestureMapConfig(preferences: Preferences): GestureMapConfig {
+    private fun mapGestureMapConfig(
+        preferences: Preferences,
+        scheduleMigration: Boolean = true,
+    ): GestureMapConfig {
         val json = preferences[PreferencesKeys.GESTURE_MAP_JSON]
         val version = preferences[PreferencesKeys.GESTURE_MAP_VERSION] ?: 1
 
         return if (json != null) {
             val config = deserializeGestureMap(json, version)
             val migrated = GestureMapConfig.migrate(config)
-            // Persist the migration result if it differs from the input
-            if (migrated != config) {
-                // Bug #22 Fix: Use the injected applicationScope instead of
-                // GlobalScope. We can't call dataStore.edit here (not a suspend
-                // function and we're inside a Flow map), so we launch it
-                // asynchronously on the application-scoped coroutine. This is
-                // properly structured concurrency — the scope is owned by Hilt's
-                // SingletonComponent and cancelled when the application is
-                // destroyed, preventing the memory leaks and untestable behavior
-                // that GlobalScope caused.
+            if (scheduleMigration && migrated != config && gestureMapMigrationScheduled.compareAndSet(false, true)) {
                 applicationScope.launch {
-                    dataStore.edit { prefs ->
-                        prefs[PreferencesKeys.GESTURE_MAP_JSON] = serializeGestureMap(migrated)
-                        prefs[PreferencesKeys.GESTURE_MAP_VERSION] = migrated.schemaVersion
+                    runCatching {
+                        dataStore.edit { prefs ->
+                            prefs[PreferencesKeys.GESTURE_MAP_JSON] = serializeGestureMap(migrated)
+                            prefs[PreferencesKeys.GESTURE_MAP_VERSION] = migrated.schemaVersion
+                        }
+                        Timber.i("Persisted gesture map migration to schema version %d", migrated.schemaVersion)
+                    }.onFailure {
+                        gestureMapMigrationScheduled.set(false)
+                        Timber.w(it, "Failed to persist gesture map migration")
                     }
-                    Timber.i("Persisted gesture map migration to schema version %d", migrated.schemaVersion)
                 }
             }
             migrated
@@ -572,12 +633,16 @@ class SettingsRepositoryImpl @Inject constructor(
         // Try JSON format first
         val entries = try {
             val jsonArray = JSONArray(json)
-            (0 until jsonArray.length()).mapNotNull { i ->
+            val count = jsonArray.length().coerceAtMost(MAX_GESTURE_MAP_ENTRIES)
+            (0 until count).mapNotNull { i ->
                 try {
-                    val jsonObj = jsonArray.getJSONObject(i)
+                    val jsonObj = jsonArray.optJSONObject(i) ?: return@mapNotNull null
+                    val key = jsonObj.getString("key").take(MAX_NAME_LEN)
+                    val label = jsonObj.getString("label").take(MAX_NAME_LEN)
+                    if (key.isBlank()) return@mapNotNull null
                     GestureMapEntry(
-                        key = jsonObj.getString("key"),
-                        label = jsonObj.getString("label"),
+                        key = key,
+                        label = label,
                         action = GestureAction.valueOf(jsonObj.getString("action")),
                     )
                 } catch (e: Exception) {
@@ -602,21 +667,22 @@ class SettingsRepositoryImpl @Inject constructor(
      * Kept for backward compatibility with existing user data.
      */
     private fun deserializeGestureMapLegacy(json: String): List<GestureMapEntry> {
-        return json.split(";").map { it.trim() }.filter { it.isNotEmpty() }.mapNotNull { segment ->
-            val parts = segment.split("|")
-            if (parts.size == 3) {
-                try {
-                    GestureMapEntry(
-                        key = parts[0],
-                        label = parts[1],
-                        action = GestureAction.valueOf(parts[2]),
-                    )
-                } catch (e: Exception) {
-                    Timber.w(e, "Failed to parse legacy gesture map entry: %s", segment)
-                    null
-                }
-            } else null
-        }
+        return json.split(";").take(MAX_GESTURE_MAP_ENTRIES)
+            .map { it.trim() }.filter { it.isNotEmpty() }.mapNotNull { segment ->
+                val parts = segment.split("|")
+                if (parts.size == 3 && parts[0].isNotBlank()) {
+                    try {
+                        GestureMapEntry(
+                            key = parts[0].take(MAX_NAME_LEN),
+                            label = parts[1].take(MAX_NAME_LEN),
+                            action = GestureAction.valueOf(parts[2]),
+                        )
+                    } catch (e: Exception) {
+                        Timber.w(e, "Failed to parse legacy gesture map entry: %s", segment)
+                        null
+                    }
+                } else null
+            }
     }
 
     /**
@@ -625,11 +691,11 @@ class SettingsRepositoryImpl @Inject constructor(
     @VisibleForTesting
     internal fun serializeCustomGestures(gestures: List<CustomGesture>): String {
         val jsonArray = JSONArray()
-        for (gesture in gestures) {
+        for (gesture in gestures.take(MAX_CUSTOM_GESTURES)) {
             val jsonObj = JSONObject().apply {
-                put("id", gesture.id)
-                put("name", gesture.name)
-                put("description", gesture.description)
+                put("id", gesture.id.take(MAX_ID_LEN))
+                put("name", gesture.name.take(MAX_NAME_LEN))
+                put("description", gesture.description.take(MAX_DESC_LEN))
                 put("action", gesture.action.name)
                 put("isEnabled", gesture.isEnabled)
                 put("createdAtMs", gesture.createdAtMs)
@@ -657,10 +723,13 @@ class SettingsRepositoryImpl @Inject constructor(
                         // landmark template (gestureId, name, normalizedDistances).
                         JSONObject().apply {
                             put("type", "landmark_template")
-                            put("templateGestureId", gesture.triggerPose.template.gestureId)
-                            put("templateName", gesture.triggerPose.template.name)
+                            put("templateGestureId", gesture.triggerPose.template.gestureId.take(MAX_ID_LEN))
+                            put("templateName", gesture.triggerPose.template.name.take(MAX_NAME_LEN))
                             put("templateDistances", JSONArray().apply {
-                                gesture.triggerPose.template.normalizedDistances.forEach { put(it) }
+                                gesture.triggerPose.template.normalizedDistances
+                                    .take(MAX_TEMPLATE_DISTANCES)
+                                    .filter { it.isFinite() }
+                                    .forEach { put(it) }
                             })
                         }
                     }
@@ -679,9 +748,13 @@ class SettingsRepositoryImpl @Inject constructor(
     internal fun deserializeCustomGestures(json: String): List<CustomGesture> {
         return try {
             val jsonArray = JSONArray(json)
-            (0 until jsonArray.length()).mapNotNull { i ->
+            val count = jsonArray.length().coerceAtMost(MAX_CUSTOM_GESTURES)
+            (0 until count).mapNotNull { i ->
                 try {
-                    val jsonObj = jsonArray.getJSONObject(i)
+                    val jsonObj = jsonArray.optJSONObject(i) ?: return@mapNotNull null
+                    val id = jsonObj.getString("id").take(MAX_ID_LEN)
+                    val name = jsonObj.getString("name").take(MAX_NAME_LEN)
+                    if (id.isBlank() || name.isBlank()) return@mapNotNull null
                     val triggerObj = jsonObj.getJSONObject("trigger")
                     val trigger = when (triggerObj.getString("type")) {
                         "pose_with_direction" -> CustomGestureTrigger.PoseWithDirection(
@@ -690,21 +763,26 @@ class SettingsRepositoryImpl @Inject constructor(
                         )
                         "finger_count" -> {
                             val fingersArray = triggerObj.getJSONArray("whichFingers")
-                            val fingers = (0 until fingersArray.length()).mapTo(mutableSetOf()) {
+                            val fingerCount = fingersArray.length().coerceAtMost(5)
+                            val fingers = (0 until fingerCount).mapTo(mutableSetOf()) {
                                 FingerType.valueOf(fingersArray.getString(it))
                             }
                             CustomGestureTrigger.FingerCount(
-                                extendedFingers = triggerObj.getInt("extendedFingers"),
+                                extendedFingers = triggerObj.getInt("extendedFingers").coerceIn(0, 5),
                                 whichFingers = fingers,
                             )
                         }
                         "landmark_template" -> {
-                            // Bug: Custom Gestures Not Triggering Fix — Deserialize
-                            // the landmark template.
-                            val templateGestureId = triggerObj.getString("templateGestureId")
-                            val templateName = triggerObj.getString("templateName")
+                            val templateGestureId = triggerObj.getString("templateGestureId").take(MAX_ID_LEN)
+                            val templateName = triggerObj.getString("templateName").take(MAX_NAME_LEN)
                             val distancesArray = triggerObj.getJSONArray("templateDistances")
-                            val distances = (0 until distancesArray.length()).map { distancesArray.getDouble(it).toFloat() }
+                            if (distancesArray.length() > MAX_TEMPLATE_DISTANCES) return@mapNotNull null
+                            val distances = (0 until distancesArray.length()).map {
+                                val v = distancesArray.getDouble(it).toFloat()
+                                if (!v.isFinite()) return@mapNotNull null
+                                v
+                            }
+                            if (distances.isEmpty()) return@mapNotNull null
                             CustomGestureTrigger.LandmarkTemplateTrigger(
                                 template = com.aircontrol.gesture.model.LandmarkTemplate(
                                     gestureId = templateGestureId,
@@ -717,9 +795,9 @@ class SettingsRepositoryImpl @Inject constructor(
                     } ?: return@mapNotNull null
 
                     CustomGesture(
-                        id = jsonObj.getString("id"),
-                        name = jsonObj.getString("name"),
-                        description = jsonObj.getString("description"),
+                        id = id,
+                        name = name,
+                        description = jsonObj.optString("description", "").take(MAX_DESC_LEN),
                         triggerPose = trigger,
                         action = GestureAction.valueOf(jsonObj.getString("action")),
                         isEnabled = jsonObj.optBoolean("isEnabled", true),
@@ -739,5 +817,11 @@ class SettingsRepositoryImpl @Inject constructor(
     companion object {
         private val VALID_FPS_SET = setOf(15, 24, 30, 60) // scan 5 FPS internal only, not user-selectable
         private const val DEFAULT_FPS = 24
+        private const val MAX_CUSTOM_GESTURES = 50
+        private const val MAX_GESTURE_MAP_ENTRIES = 64
+        private const val MAX_ID_LEN = 128
+        private const val MAX_NAME_LEN = 80
+        private const val MAX_DESC_LEN = 240
+        private const val MAX_TEMPLATE_DISTANCES = 512
     }
 }

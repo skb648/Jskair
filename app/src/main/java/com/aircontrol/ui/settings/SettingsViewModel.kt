@@ -1,18 +1,13 @@
 package com.aircontrol.ui.settings
 
-import android.content.Context
-import android.content.Intent
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.aircontrol.camera.CameraService
 import com.aircontrol.data.model.CursorResponseProfile
 import com.aircontrol.data.model.HandPreference
 import com.aircontrol.data.model.UserPreferences
 import com.aircontrol.data.repository.SettingsRepository
 import com.aircontrol.permissions.PermissionsManager
 import dagger.hilt.android.lifecycle.HiltViewModel
-import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
@@ -28,7 +23,6 @@ class SettingsViewModel @Inject constructor(
     private val serviceManager: com.aircontrol.service.CameraServiceManager,
     // HID POC: isolated experimental Native HID Mouse path.
     private val nativeHidMouseController: com.aircontrol.nativeinput.NativeHidMouseController,
-    @ApplicationContext private val appContext: Context,
 ) : ViewModel() {
 
     val userPreferences: StateFlow<UserPreferences> = settingsRepository.userPreferences
@@ -215,11 +209,12 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             // Fix C6: blink clicks are driven by the face tracker, which only
             // runs when "Eye is Mouse" is on. Enabling blink without eye mode
-            // silently did nothing; turn eye mode on with it (the subtitle says so).
+            // silently did nothing; turn eye mode on atomically with it.
             if (enabled) {
-                settingsRepository.updateEyeTrackingEnabled(true)
+                settingsRepository.updateBlinkAndEyeTracking(blinkEnabled = true, eyeEnabled = true)
+            } else {
+                settingsRepository.updateBlinkClickEnabled(false)
             }
-            settingsRepository.updateBlinkClickEnabled(enabled)
         }
     }
 

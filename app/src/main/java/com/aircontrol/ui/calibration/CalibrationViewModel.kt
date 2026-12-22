@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import timber.log.Timber
@@ -80,14 +81,20 @@ class CalibrationViewModel @Inject constructor(
     private var gestureTestJob: kotlinx.coroutines.Job? = null
     @Volatile private var latestFrame: HandFrame = HandFrame.EMPTY
     private var startedCameraForCalibration = false
+    @Volatile private var initialGesturesEnabled = false
 
     fun startCalibration() {
-        if (!cameraServiceManager.isTracking()) {
-            cameraServiceManager.startTracking()
-            startedCameraForCalibration = true
+        viewModelScope.launch {
+            initialGesturesEnabled = runCatching {
+                settingsRepository.userPreferences.first().gesturesEnabled
+            }.getOrDefault(false)
+            if (!cameraServiceManager.isTracking()) {
+                cameraServiceManager.startTracking()
+                startedCameraForCalibration = true
+            }
+            _uiState.value = CalibrationUiState(step = CalibrationStep.PALM_DETECT)
+            startMonitoringHandFrames()
         }
-        _uiState.value = CalibrationUiState(step = CalibrationStep.PALM_DETECT)
-        startMonitoringHandFrames()
     }
 
     fun onHandDetected(detected: Boolean) {
@@ -147,7 +154,7 @@ class CalibrationViewModel @Inject constructor(
 
                 // This phase measures only hand scale while the palm is open. Pinch
                 // distance is captured later, while the user performs a real pinch.
-                if (handSizeNorm > 0.05f && handSizeNorm < 0.8f && frame.confidence >= 0.5f) {
+                if (handSizeNorm.isFinite() && handSizeNorm > 0.05f && handSizeNorm < 0.8f && frame.confidence >= 0.5f) {
                     handSizeSamples.add(handSizeNorm)
                     measurementCount++
 
@@ -155,25 +162,12 @@ class CalibrationViewModel @Inject constructor(
                     _uiState.value = _uiState.value.copy(measuringProgress = progress)
 
                     if (measurementCount >= REQUIRED_MEASUREMENTS) {
-                        // Compute averages and convert normalized to approximate mm
-                        // Average adult hand size (wrist to middle MCP) is approximately 90-100mm
-                        // We use a standard reference: if handSizeNorm ≈ 0.20, that's about 95mm
-                        val avgHandSizeNorm = handSizeSamples.sorted().let { sorted ->
-                            // Trim outliers: remove top and bottom 20%
-                            val trim = (sorted.size * 0.2).toInt().coerceAtLeast(0)
-                            sorted.drop(trim).dropLast(trim).average().toFloat()
-                        }
-                        // The absolute millimetre value is an estimate; recognition
-                        // uses the dimensionless pinch/hand ratio, captured below.
-                        //
-                        // Fix F-5: clamp it. A user leaning close to the camera used
-                        // to be told their hand was 260 mm long, which reads as
-                        // "this app does not understand me" even though the ratio -
-                        // and therefore the tracking - is fine. Human wrist-to-MCP
-                        // length sits well inside 90..230 mm for every device, hand
-                        // size and holding angle we support, and because both
-                        // handSizeMm and pinchDistanceMm are derived from it, clamping
-                        // cancels out of the ratio the engine actually uses.
+                        val sorted = synchronized(handSizeSamples) { handSizeSamples.sorted() }
+                        val trim = (sorted.size * 0.2).toInt().coerceAtLeast(0)
+                        val trimmed = if (sorted.size > trim * 2) sorted.drop(trim).dropLast(trim) else sorted
+                        val avgHandSizeNorm = trimmed.takeIf { it.isNotEmpty() }?.average()?.toFloat() ?: return@collect
+                        if (!avgHandSizeNorm.isFinite()) return@collect
+                        // Clamp estimated wrist-to-MCP length to plausible human range (90..230 mm).
                         val handSizeMm = ((avgHandSizeNorm / 0.20f) * 95f)
                             .coerceIn(MIN_PLAUSIBLE_HAND_MM, MAX_PLAUSIBLE_HAND_MM)
 
@@ -198,36 +192,36 @@ class CalibrationViewModel @Inject constructor(
         gestureTestJob = viewModelScope.launch {
             // Monitor both static poses and live pinch proximity so a natural
             // bent-index pinch is recognized immediately during step 2.
-            launch {
-                var openPalmFrames = 0
-                handTracker.handFrames.collect { frame ->
-                    if (!frame.isDetected || _uiState.value.step != CalibrationStep.TEST_GESTURES) {
-                        openPalmFrames = 0
-                        return@collect
-                    }
-                    val expectedIndex = _uiState.value.testGesturesCompleted
-                    val pose = gestureDetector.currentPose.value
-                    val proximity = gestureDetector.pinchProximity.value
-                    when (expectedIndex) {
-                        0 -> {
-                            if (pose == Pose.OPEN_PALM || pose == Pose.FOUR_FINGERS) {
-                                openPalmFrames++
-                                if (openPalmFrames >= 6) {
-                                    openPalmFrames = 0
-                                    onTestGestureRecognized(Pose.OPEN_PALM.name)
-                                }
-                            } else {
+            var openPalmFrames = 0
+            handTracker.handFrames.collect { frame ->
+                if (!frame.isDetected || _uiState.value.step != CalibrationStep.TEST_GESTURES) {
+                    openPalmFrames = 0
+                    return@collect
+                }
+                val expectedIndex = _uiState.value.testGesturesCompleted
+                val pose = gestureDetector.currentPose.value
+                val proximity = gestureDetector.pinchProximity.value
+                when (expectedIndex) {
+                    0 -> {
+                        if (pose == Pose.OPEN_PALM || pose == Pose.FOUR_FINGERS) {
+                            openPalmFrames++
+                            if (openPalmFrames >= 6) {
                                 openPalmFrames = 0
+                                onTestGestureRecognized(Pose.OPEN_PALM.name)
                             }
+                        } else {
+                            openPalmFrames = 0
                         }
-                        1 -> {
-                            if (pose == Pose.FIST) {
-                                onTestGestureRecognized(Pose.FIST.name)
-                            }
+                    }
+                    1 -> {
+                        if (pose == Pose.FIST) {
+                            onTestGestureRecognized(Pose.FIST.name)
                         }
-                        2 -> {
-                            if (pose == Pose.PINCH || proximity >= 0.80f) {
-                                captureRealPinchDistance()
+                    }
+                    2 -> {
+                        if (pose == Pose.PINCH || proximity >= 0.80f) {
+                            captureRealPinchDistance()
+                            if (_uiState.value.pinchDistanceMm > 0f) {
                                 onTestGestureRecognized(Pose.PINCH.name)
                             }
                         }
@@ -252,7 +246,7 @@ class CalibrationViewModel @Inject constructor(
             (thumbTip.x - indexTip.x) * (thumbTip.x - indexTip.x) +
                 (thumbTip.y - indexTip.y) * (thumbTip.y - indexTip.y),
         )
-        if (handNorm > 0.05f && pinchNorm > 0f) {
+        if (handNorm.isFinite() && pinchNorm.isFinite() && handNorm > 0.05f && pinchNorm > 0f) {
             val safeRatio = (pinchNorm / handNorm).coerceIn(0.12f, 0.45f)
             _uiState.value = _uiState.value.copy(
                 pinchDistanceMm = safeRatio * _uiState.value.handSizeMm,
@@ -263,6 +257,7 @@ class CalibrationViewModel @Inject constructor(
     fun onTestGestureRecognized(gestureName: String) {
         if (_uiState.value.testGesturesCompleted == 2 && _uiState.value.pinchDistanceMm <= 0f) {
             captureRealPinchDistance()
+            if (_uiState.value.pinchDistanceMm <= 0f) return
         }
         val current = _uiState.value
         if (current.testGesturesCompleted < current.testGesturesTotal) {
@@ -284,18 +279,23 @@ class CalibrationViewModel @Inject constructor(
 
     fun completeCalibration() {
         stopCalibrationJobs()
-        if (_uiState.value.handSizeMm <= 0f || _uiState.value.pinchDistanceMm <= 0f) return
-        _uiState.value = _uiState.value.copy(step = CalibrationStep.COMPLETE)
-        // Persist calibration data to DataStore
+        val handSize = _uiState.value.handSizeMm
+        val pinchDist = _uiState.value.pinchDistanceMm
+        if (!handSize.isFinite() || handSize <= 0f || !pinchDist.isFinite() || pinchDist <= 0f) return
         viewModelScope.launch {
-            settingsRepository.updateCalibrationData(
-                handSizeMm = _uiState.value.handSizeMm,
-                pinchDistanceMm = _uiState.value.pinchDistanceMm,
-            )
+            runCatching {
+                settingsRepository.updateCalibrationData(
+                    handSizeMm = handSize,
+                    pinchDistanceMm = pinchDist,
+                )
+            }.onFailure {
+                Timber.e(it, "Failed to persist hand calibration")
+            }
+            _uiState.value = _uiState.value.copy(step = CalibrationStep.COMPLETE)
+            releaseCalibrationCameraIfNeeded()
+            Timber.i("Calibration complete and persisted: handSize=%.1fmm, pinchDist=%.1fmm",
+                handSize, pinchDist)
         }
-        releaseCalibrationCameraIfNeeded()
-        Timber.i("Calibration complete and persisted: handSize=%.1fmm, pinchDist=%.1fmm",
-            _uiState.value.handSizeMm, _uiState.value.pinchDistanceMm)
     }
 
     private fun stopCalibrationJobs() {
@@ -305,7 +305,7 @@ class CalibrationViewModel @Inject constructor(
     }
 
     private fun releaseCalibrationCameraIfNeeded() {
-        if (startedCameraForCalibration && !userPreferences.value.gesturesEnabled) {
+        if (startedCameraForCalibration && !initialGesturesEnabled) {
             cameraServiceManager.stopTracking()
         }
         startedCameraForCalibration = false

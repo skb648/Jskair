@@ -1,7 +1,6 @@
 package com.aircontrol.receiver
 
 import android.Manifest
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
@@ -69,7 +68,7 @@ class BootCompletedReceiver : BroadcastReceiver() {
                     permissionsManager.refreshAllPermissions()
                     val permStates = permissionsManager.permissionStates.first()
 
-                    if (!permStates.allGranted) {
+                    if (!permStates.cameraGranted || !permStates.accessibilityGranted) {
                         Timber.w(
                             "Cannot offer boot resume: missing permissions camera=%s a11y=%s notif=%s",
                             permStates.cameraGranted,
@@ -81,6 +80,10 @@ class BootCompletedReceiver : BroadcastReceiver() {
 
                     postResumeNotification(context)
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.e(e, "BootCompletedReceiver failed")
             } finally {
                 pendingResult.finish()
                 scope.cancel()
@@ -97,23 +100,11 @@ class BootCompletedReceiver : BroadcastReceiver() {
             return
         }
 
-        val manager = context.getSystemService(NotificationManager::class.java)
-        // The boot-resume channel is created up-front by AirControlApp; if it's
-        // missing for some reason (data cleared / crash), create it here lazily.
-        if (manager.getNotificationChannel(com.aircontrol.AirControlApp.BOOT_RESUME_CHANNEL_ID) == null) {
-            manager.createNotificationChannel(
-                NotificationChannel(
-                    com.aircontrol.AirControlApp.BOOT_RESUME_CHANNEL_ID,
-                    context.getString(R.string.notification_channel_name),
-                    NotificationManager.IMPORTANCE_DEFAULT,
-                ).apply {
-                    description = context.getString(R.string.notification_channel_description)
-                    setShowBadge(false)
-                    enableVibration(true)
-                    vibrationPattern = longArrayOf(0, 300, 200, 300)
-                },
-            )
+        val manager = context.getSystemService(NotificationManager::class.java) ?: run {
+            Timber.w("NotificationManager unavailable during boot resume")
+            return
         }
+        com.aircontrol.AirControlApp.ensureBootResumeChannel(context, manager)
 
         // Fix #16: instead of PendingIntent.getService (which would throw on
         // Android 12+ for a camera FGS started from the background), open
@@ -157,8 +148,12 @@ class BootCompletedReceiver : BroadcastReceiver() {
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .build()
 
-        NotificationManagerCompat.from(context).notify(BOOT_RESUME_NOTIFICATION_ID, notification)
-        Timber.i("Posted boot resume notification")
+        runCatching {
+            NotificationManagerCompat.from(context).notify(BOOT_RESUME_NOTIFICATION_ID, notification)
+            Timber.i("Posted boot resume notification")
+        }.onFailure {
+            Timber.w(it, "Failed to post boot resume notification")
+        }
     }
 
     companion object {

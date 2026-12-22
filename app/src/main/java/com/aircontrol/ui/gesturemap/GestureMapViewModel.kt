@@ -2,7 +2,6 @@ package com.aircontrol.ui.gesturemap
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.aircontrol.accessibility.ActionDispatcher
 import com.aircontrol.accessibility.GestureAction
 import com.aircontrol.data.model.GestureMapConfig
 import com.aircontrol.data.model.GestureMapEntry
@@ -89,10 +88,9 @@ class GestureMapViewModel @Inject constructor(
         val entry = _selectedEntry.value ?: return
 
         if (swap) {
-            // True swap: preserve both assignments rather than silently discarding one.
+            // Atomic swap inside a single DataStore transaction.
             viewModelScope.launch {
-                settingsRepository.updateGestureAction(conflict.existingKey, conflict.displacedAction.name)
-                settingsRepository.updateGestureAction(entry.key, conflict.newAction.name)
+                settingsRepository.swapGestureActions(conflict.existingKey, entry.key)
             }
         } else {
             // Cancel: don't apply
@@ -112,15 +110,8 @@ class GestureMapViewModel @Inject constructor(
 
     fun undoReset() {
         val config = _undoConfig ?: return
-        // NOTE(D-63): This undo is O(n²) — each updateGestureAction call reads, maps,
-        //  and writes the entire gesture map JSON. Consider adding a batch update method
-        //  to SettingsRepository (e.g. updateGestureMapBatch) that applies all entries in
-        //  a single DataStore edit transaction.
         viewModelScope.launch {
-            // Re-apply each entry from the saved config
-            config.entries.forEach { entry ->
-                settingsRepository.updateGestureAction(entry.key, entry.action.name)
-            }
+            settingsRepository.replaceGestureMap(config)
         }
         _undoConfig = null
         _showResetSnackbar.value = false
