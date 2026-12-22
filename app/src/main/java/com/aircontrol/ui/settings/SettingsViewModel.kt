@@ -211,7 +211,7 @@ class SettingsViewModel @Inject constructor(
             // runs when "Eye is Mouse" is on. Enabling blink without eye mode
             // silently did nothing; turn eye mode on atomically with it.
             if (enabled) {
-                settingsRepository.updateBlinkAndEyeTracking(blinkEnabled = true, eyeEnabled = true)
+                settingsRepository.updateBlinkAndEyeTracking(blinkEnabled = true, eyeTrackingEnabled = true)
             } else {
                 settingsRepository.updateBlinkClickEnabled(false)
             }

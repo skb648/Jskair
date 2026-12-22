@@ -225,11 +225,12 @@ class GazeCalibrationViewModel @Inject constructor(
                         )
                         if (sample != null) {
                             samples.add(sample)
-                            if (samples.size >= TARGET_SAMPLE_GOAL) collectJob?.cancel()
+                            if (samples.size >= TARGET_SAMPLE_GOAL) {
+                                this@launch.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+                            }
                         }
                     }
                 }
-                collectJob = activeCollectJob
                 if (samples.size >= TARGET_SAMPLE_GOAL) activeCollectJob.cancel()
 
                 withTimeoutOrNull(COLLECT_WINDOW_MS) { activeCollectJob.join() }

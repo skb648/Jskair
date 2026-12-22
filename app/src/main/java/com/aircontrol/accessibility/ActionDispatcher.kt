@@ -831,7 +831,7 @@ class ActionDispatcher @Inject constructor(
             return submitted
         }
 
-        val maxStrokeMs = runCatching { GestureDescription.getMaxStrokeDuration() }.getOrDefault(60_000L)
+        val maxStrokeMs = runCatching { GestureDescription.getMaxGestureDuration() }.getOrDefault(60_000L)
         if (dragStrokeStartedAtMs > 0L && now - dragStrokeStartedAtMs + DRAG_STEP_DURATION_MS + DRAG_END_DURATION_MS >= maxStrokeMs) {
             finishDragStroke(service, dragCurrentX, dragCurrentY, screenWidth, screenHeight)
             resetDragState()
