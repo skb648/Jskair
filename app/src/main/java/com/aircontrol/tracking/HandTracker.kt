@@ -319,11 +319,10 @@ class HandTrackerImpl @Inject constructor(
                         Landmark3D(x = lm.x(), y = lm.y(), z = lm.z())
                     }
                     val category = if (handednessLists.size > idx && handednessLists[idx].isNotEmpty()) {
-                        when (handednessLists[idx][0].categoryName().uppercase(java.util.Locale.ROOT)) {
-                            "LEFT" -> Handedness.LEFT
-                            "RIGHT" -> Handedness.RIGHT
-                            else -> Handedness.UNKNOWN
-                        }
+                        mapHandednessCategory(
+                            categoryName = handednessLists[idx][0].categoryName(),
+                            inputMirrored = GazeCoordinateContract.ANALYSIS_MIRRORED_HORIZONTALLY,
+                        )
                     } else {
                         Handedness.UNKNOWN
                     }
@@ -452,4 +451,22 @@ class HandTrackerImpl @Inject constructor(
         private const val MIN_TRACKING_CONFIDENCE = 0.50f
         private const val MIN_PRESENCE_CONFIDENCE = 0.50f
     }
+}
+
+/**
+ * Maps a raw MediaPipe HandLandmarker handedness category string to [Handedness].
+ *
+ * Since MediaPipe Tasks v0.10.5 (`ed0c8d8`), HandLandmarker reports the subject's
+ * anatomical hand assuming an *unmirrored* image. When front-camera frames are
+ * horizontally mirrored before inference ([GazeCoordinateContract.ANALYSIS_MIRRORED_HORIZONTALLY]),
+ * MediaPipe's `"Left"` / `"Right"` output is swapped relative to the user's real hand,
+ * so we invert it back here.
+ */
+internal fun mapHandednessCategory(
+    categoryName: String,
+    inputMirrored: Boolean,
+): Handedness = when (categoryName.uppercase(java.util.Locale.ROOT)) {
+    "LEFT" -> if (inputMirrored) Handedness.RIGHT else Handedness.LEFT
+    "RIGHT" -> if (inputMirrored) Handedness.LEFT else Handedness.RIGHT
+    else -> Handedness.UNKNOWN
 }

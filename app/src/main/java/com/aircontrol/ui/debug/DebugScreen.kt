@@ -549,15 +549,23 @@ private fun HandSkeletonOverlay(
 
         val canvasWidth = size.width
         val canvasHeight = size.height
+        val frameAspect = handFrame.frameAspectRatio
+
+        fun mapPt(x: Float, y: Float): Offset {
+            val mapped = mapLandmarkToFillCenter(x, y, frameAspect, canvasWidth, canvasHeight)
+            return Offset(mapped.first, mapped.second)
+        }
 
         // Draw bone connections
         HandConnections.CONNECTIONS.forEach { (startIdx, endIdx) ->
             val start = handFrame.landmarks.getOrNull(startIdx)
             val end = handFrame.landmarks.getOrNull(endIdx)
             if (start != null && end != null) {
+                val p0 = mapPt(start.x, start.y)
+                val p1 = mapPt(end.x, end.y)
                 val path = Path().apply {
-                    moveTo(start.x * canvasWidth, start.y * canvasHeight)
-                    lineTo(end.x * canvasWidth, end.y * canvasHeight)
+                    moveTo(p0.x, p0.y)
+                    lineTo(p1.x, p1.y)
                 }
                 drawPath(
                     path = path,
@@ -582,8 +590,8 @@ private fun HandSkeletonOverlay(
             if (start != null && end != null) {
                 drawLine(
                     color = tipConnectionColor,
-                    start = Offset(start.x * canvasWidth, start.y * canvasHeight),
-                    end = Offset(end.x * canvasWidth, end.y * canvasHeight),
+                    start = mapPt(start.x, start.y),
+                    end = mapPt(end.x, end.y),
                     strokeWidth = 5f,
                     cap = StrokeCap.Round,
                 )
@@ -600,36 +608,72 @@ private fun HandSkeletonOverlay(
                 isTip -> tipColor
                 else -> landmarkColor
             }
+            val pt = mapPt(landmark.x, landmark.y)
 
             if (isTip) {
                 drawCircle(
                     color = color.copy(alpha = 0.3f),
-                    center = Offset(landmark.x * canvasWidth, landmark.y * canvasHeight),
+                    center = pt,
                     radius = radius + 4f,
                 )
             }
 
             drawCircle(
                 color = color,
-                center = Offset(landmark.x * canvasWidth, landmark.y * canvasHeight),
+                center = pt,
                 radius = radius,
             )
         }
 
         // Draw wrist with special marker
         handFrame.landmarks.getOrNull(0)?.let { wrist ->
+            val pt = mapPt(wrist.x, wrist.y)
             drawCircle(
                 color = wristColor.copy(alpha = 0.3f),
-                center = Offset(wrist.x * canvasWidth, wrist.y * canvasHeight),
+                center = pt,
                 radius = 16f,
             )
             drawCircle(
                 color = wristColor,
-                center = Offset(wrist.x * canvasWidth, wrist.y * canvasHeight),
+                center = pt,
                 radius = 10f,
             )
         }
     }
+}
+
+/**
+ * Projects a normalized [0, 1] landmark from a camera frame with aspect ratio
+ * [frameAspect] (width / height) onto a view of size [viewWidth] x [viewHeight]
+ * using the same uniform center-crop math as [PreviewView.ScaleType.FILL_CENTER].
+ */
+internal fun mapLandmarkToFillCenter(
+    normX: Float,
+    normY: Float,
+    frameAspect: Float,
+    viewWidth: Float,
+    viewHeight: Float,
+): Pair<Float, Float> {
+    if (!frameAspect.isFinite() || frameAspect <= 0f || viewWidth <= 0f || viewHeight <= 0f) {
+        return (normX * viewWidth) to (normY * viewHeight)
+    }
+    val viewAspect = viewWidth / viewHeight
+    val displayedW: Float
+    val displayedH: Float
+    val offsetX: Float
+    val offsetY: Float
+    if (frameAspect > viewAspect) {
+        displayedH = viewHeight
+        displayedW = viewHeight * frameAspect
+        offsetX = (viewWidth - displayedW) * 0.5f
+        offsetY = 0f
+    } else {
+        displayedW = viewWidth
+        displayedH = viewWidth / frameAspect
+        offsetX = 0f
+        offsetY = (viewHeight - displayedH) * 0.5f
+    }
+    return (offsetX + normX * displayedW) to (offsetY + normY * displayedH)
 }
 
 /**

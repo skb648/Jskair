@@ -452,7 +452,9 @@ class DebugViewModel @Inject constructor(
                 180 -> { matrix.postRotate(180f); matrix.postTranslate(raw.width.toFloat(), raw.height.toFloat()) }
                 270 -> { matrix.postRotate(270f); matrix.postTranslate(0f, raw.width.toFloat()) }
             }
-            matrix.postScale(-1f, 1f, targetWidth / 2f, targetHeight / 2f)
+            if (com.aircontrol.tracking.GazeCoordinateContract.ANALYSIS_MIRRORED_HORIZONTALLY) {
+                matrix.postScale(-1f, 1f, targetWidth / 2f, targetHeight / 2f)
+            }
             val canvas = android.graphics.Canvas(target)
             canvas.drawColor(android.graphics.Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
             canvas.drawBitmap(raw, matrix, null)
