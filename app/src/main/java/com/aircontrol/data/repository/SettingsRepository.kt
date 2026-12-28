@@ -78,6 +78,7 @@ interface SettingsRepository {
     suspend fun updateCursorResponseProfile(profile: CursorResponseProfile) {}
 
     suspend fun updateGpuAccelerationEnabled(enabled: Boolean) {}
+    suspend fun updateAutoFpsMatch(enabled: Boolean) {}
 
     // Gesture map
     val gestureMapConfig: Flow<GestureMapConfig>

@@ -80,6 +80,9 @@ data class UserPreferences(
     val cursorResponseProfile: CursorResponseProfile = CursorResponseProfile.BALANCED,
     // Auto GPU hardware acceleration with safe CPU fallback.
     val gpuAccelerationEnabled: Boolean = false,
+    // When enabled, sync analysis cadence directly to the negotiated camera sensor FPS
+    // (eliminating 24-on-30 frame-skip judder) when unthrottled and active.
+    val autoFpsMatch: Boolean = false,
 ) {
     /**
      * Legacy name for the smoothing slider. The stored key is `cursor_speed` for

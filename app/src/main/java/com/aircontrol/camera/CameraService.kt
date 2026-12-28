@@ -86,9 +86,11 @@ class CameraService : LifecycleService() {
          */
         private const val FRAME_BUFFER_SLOTS = 5
 
-        /** Analysis resolution; small on purpose, it is fed to a landmark model. */
+        /** Analysis resolution; smaller in hand-only mode (44% fewer pixels than VGA) for faster conversion and cooler thermals. */
         private const val ANALYSIS_WIDTH = 640
         private const val ANALYSIS_HEIGHT = 480
+        private const val HAND_ONLY_ANALYSIS_WIDTH = 480
+        private const val HAND_ONLY_ANALYSIS_HEIGHT = 360
         const val CHANNEL_ID = "aircontrol_tracking"
 
         /** How often the watchdog checks the pipeline (ms). Fix (verified R6):
@@ -201,6 +203,43 @@ class CameraService : LifecycleService() {
                     compareBy<android.util.Range<Int>> { it.upper }.thenBy { it.lower },
                 )
         }
+
+        /**
+         * Chooses the analysis resolution based on active trackers.
+         * Hand-only mode uses 480x360 (44% fewer pixels to rotate/mirror than 640x480)
+         * while still well above MediaPipe's 192x192 palm detector and 224x224 crop.
+         * Eye+Hand mode retains 640x480 for crisp iris landmarks.
+         */
+        internal fun selectAnalysisSize(eyeTrackingEnabled: Boolean): Pair<Int, Int> =
+            if (eyeTrackingEnabled) {
+                ANALYSIS_WIDTH to ANALYSIS_HEIGHT
+            } else {
+                HAND_ONLY_ANALYSIS_WIDTH to HAND_ONLY_ANALYSIS_HEIGHT
+            }
+
+        /**
+         * Computes the effective target FPS, honoring battery saver, eye-tracking cap,
+         * and optional [autoFpsMatch] sensor-sync mode.
+         */
+        internal fun resolveEffectiveFpsTarget(
+            userFps: Int,
+            autoFpsMatch: Boolean,
+            batterySaver: Boolean,
+            eyeTrackingEnabled: Boolean,
+            negotiatedSensorUpperFps: Int?,
+        ): Int {
+            val base = if (autoFpsMatch) {
+                val sensorFps = negotiatedSensorUpperFps?.takeIf { it >= 15 } ?: 30
+                sensorFps.coerceIn(15, if (eyeTrackingEnabled) EYE_MODE_FPS_CAP else 60)
+            } else {
+                userFps
+            }
+            return when {
+                batterySaver -> minOf(15, base)
+                eyeTrackingEnabled -> minOf(EYE_MODE_FPS_CAP, base)
+                else -> base
+            }
+        }
     }
 
     private var instanceId: Long = 0L
@@ -251,6 +290,9 @@ class CameraService : LifecycleService() {
     @Volatile private var configuredFps = 24 // match UserPreferences default (fix #55)
     @Volatile private var eyeTrackingEnabled = false
     @Volatile private var eyeOnlyMode = false
+    @Volatile private var autoFpsMatch = false
+    @Volatile private var batterySaverEnabled = false
+    @Volatile private var negotiatedSensorUpperFps: Int? = null
 
     private var frameWatchdogJob: Job? = null
 
@@ -958,14 +1000,19 @@ class CameraService : LifecycleService() {
                 if (isDestroyed) return@collectGuarded
                 if (::handTracker.isInitialized) handTracker.setGpuAccelerationEnabled(prefs.gpuAccelerationEnabled)
                 if (::faceTracker.isInitialized) faceTracker.setGpuAccelerationEnabled(prefs.gpuAccelerationEnabled)
-                baseConfiguredFps = when {
-                    prefs.batterySaver -> minOf(15, prefs.analysisFps)
-                    prefs.eyeTrackingEnabled -> minOf(EYE_MODE_FPS_CAP, prefs.analysisFps)
-                    else -> prefs.analysisFps
-                }
+                autoFpsMatch = prefs.autoFpsMatch
+                batterySaverEnabled = prefs.batterySaver
+                val prevEye = eyeTrackingEnabled
+                baseConfiguredFps = resolveEffectiveFpsTarget(
+                    userFps = prefs.analysisFps,
+                    autoFpsMatch = prefs.autoFpsMatch,
+                    batterySaver = prefs.batterySaver,
+                    eyeTrackingEnabled = prefs.eyeTrackingEnabled,
+                    negotiatedSensorUpperFps = negotiatedSensorUpperFps,
+                )
                 applyConfiguredFps()
                 eyeOnlyMode = prefs.eyeTrackingEnabled && (prefs.blinkClickEnabled || prefs.dwellEnabled)
-                if (eyeTrackingEnabled != prefs.eyeTrackingEnabled) {
+                if (prevEye != prefs.eyeTrackingEnabled) {
                     eyeTrackingEnabled = prefs.eyeTrackingEnabled
                     if (::faceTracker.isInitialized) {
                         faceTrackerMutex.withLock {
@@ -976,6 +1023,20 @@ class CameraService : LifecycleService() {
                             } else if (!eyeTrackingEnabled && faceTracker.isInitialized()) {
                                 runCatching { withContext(Dispatchers.Default) { faceTracker.close() } }
                                     .onFailure { Timber.e(it, "Face tracker close failed") }
+                            }
+                        }
+                    }
+                    // Switch analysis resolution between 480x360 (hand-only) and 640x480 (eye+hand).
+                    if (cameraBound && desiredTrackingEnabled && !isDestroyed) {
+                        serviceScope.launch {
+                            lifecycleMutex.withLock {
+                                if (!isDestroyed && desiredTrackingEnabled && cameraBound && !userPaused && !systemPaused && !thermalPaused) {
+                                    val gen = ++lifecycleGeneration
+                                    if (attemptCameraBindLocked(gen)) {
+                                        lastFrameTimestampMs = 0L
+                                        lastProcessedFrameMs = SystemClock.elapsedRealtime()
+                                    }
+                                }
                             }
                         }
                     }
@@ -1167,10 +1228,11 @@ class CameraService : LifecycleService() {
         executor: java.util.concurrent.ExecutorService,
         rgbaOutput: Boolean,
     ): ImageAnalysis {
+        val (targetW, targetH) = selectAnalysisSize(eyeTrackingEnabled)
         val resolutionSelector = ResolutionSelector.Builder()
             .setResolutionStrategy(
                 ResolutionStrategy(
-                    android.util.Size(ANALYSIS_WIDTH, ANALYSIS_HEIGHT),
+                    android.util.Size(targetW, targetH),
                     ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER,
                 )
             ).build()
@@ -1192,6 +1254,7 @@ class CameraService : LifecycleService() {
         runCatching {
             val ranges = cachedFpsRanges ?: return
             val selected = selectPreferredFpsRange(ranges, desiredFps) ?: return
+            negotiatedSensorUpperFps = selected.upper
             androidx.camera.camera2.interop.Camera2Interop.Extender(builder).setCaptureRequestOption(
                 android.hardware.camera2.CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
                 selected,
@@ -1456,24 +1519,33 @@ class CameraService : LifecycleService() {
             if (isDestroyed || !acceptingFrames || state.actualState != TrackingState.RUNNING ||
                 state.generation != lifecycleGeneration || state.isPaused
             ) return
-            val intervalMs = adaptiveFpsController.analysisIntervalMs
-            // Fix (verified critical #2): absolute-deadline pacing. The old code
-            // reset the timer to the ACCEPTED frame's timestamp
-            // (`lastFrameTimestampMs = startMs`). With a 33 ms camera and a
-            // 41 ms (24 fps) interval that phase-locks into an accept-skip-accept
-            // pattern at 66 ms = ~15 fps, so "24 fps" silently ran at 15 fps on
-            // every 30 fps device. Advance a fixed deadline instead, and snap the
-            // deadline to now when the pipeline fell behind (stall/GC) so no
-            // frame burst tries to repay the debt.
-            if (lastFrameTimestampMs != 0L && startMs - lastFrameTimestampMs < intervalMs) {
-                PerfTelemetry.recordFrameDroppedThrottle()
-                return
-            }
-            lastFrameTimestampMs = if (lastFrameTimestampMs == 0L) {
-                startMs
+            val bypassDeadlineThrottle = autoFpsMatch &&
+                !batterySaverEnabled &&
+                thermalFpsCap == null &&
+                postRecoveryFps <= 0 &&
+                adaptiveFpsController.currentFps.value > 15
+            if (!bypassDeadlineThrottle) {
+                val intervalMs = adaptiveFpsController.analysisIntervalMs
+                // Fix (verified critical #2): absolute-deadline pacing. The old code
+                // reset the timer to the ACCEPTED frame's timestamp
+                // (`lastFrameTimestampMs = startMs`). With a 33 ms camera and a
+                // 41 ms (24 fps) interval that phase-locks into an accept-skip-accept
+                // pattern at 66 ms = ~15 fps, so "24 fps" silently ran at 15 fps on
+                // every 30 fps device. Advance a fixed deadline instead, and snap the
+                // deadline to now when the pipeline fell behind (stall/GC) so no
+                // frame burst tries to repay the debt.
+                if (lastFrameTimestampMs != 0L && startMs - lastFrameTimestampMs < intervalMs) {
+                    PerfTelemetry.recordFrameDroppedThrottle()
+                    return
+                }
+                lastFrameTimestampMs = if (lastFrameTimestampMs == 0L) {
+                    startMs
+                } else {
+                    val nextDeadline = lastFrameTimestampMs + intervalMs
+                    if (startMs - nextDeadline > intervalMs) startMs else nextDeadline
+                }
             } else {
-                val nextDeadline = lastFrameTimestampMs + intervalMs
-                if (startMs - nextDeadline > intervalMs) startMs else nextDeadline
+                lastFrameTimestampMs = startMs
             }
 
             val rotation = imageProxy.imageInfo.rotationDegrees

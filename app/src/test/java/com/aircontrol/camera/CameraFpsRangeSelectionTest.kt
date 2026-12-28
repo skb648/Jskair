@@ -78,4 +78,54 @@ class CameraFpsRangeSelectionTest {
         )
         assertEquals(Range(15, 15), CameraService.selectPreferredFpsRange(ranges, desiredFps = 24))
     }
+
+    @Test
+    fun `hand-only mode uses 480x360 and eye mode keeps 640x480`() {
+        assertEquals(480 to 360, CameraService.selectAnalysisSize(eyeTrackingEnabled = false))
+        assertEquals(640 to 480, CameraService.selectAnalysisSize(eyeTrackingEnabled = true))
+    }
+
+    @Test
+    fun `autoFpsMatch syncs to sensor upper fps respecting caps`() {
+        assertEquals(
+            30,
+            CameraService.resolveEffectiveFpsTarget(
+                userFps = 24,
+                autoFpsMatch = true,
+                batterySaver = false,
+                eyeTrackingEnabled = false,
+                negotiatedSensorUpperFps = 30,
+            ),
+        )
+        assertEquals(
+            30,
+            CameraService.resolveEffectiveFpsTarget(
+                userFps = 24,
+                autoFpsMatch = true,
+                batterySaver = false,
+                eyeTrackingEnabled = true,
+                negotiatedSensorUpperFps = 60,
+            ),
+        )
+        assertEquals(
+            15,
+            CameraService.resolveEffectiveFpsTarget(
+                userFps = 30,
+                autoFpsMatch = true,
+                batterySaver = true,
+                eyeTrackingEnabled = false,
+                negotiatedSensorUpperFps = 30,
+            ),
+        )
+        assertEquals(
+            24,
+            CameraService.resolveEffectiveFpsTarget(
+                userFps = 24,
+                autoFpsMatch = false,
+                batterySaver = false,
+                eyeTrackingEnabled = false,
+                negotiatedSensorUpperFps = 30,
+            ),
+        )
+    }
 }

@@ -320,7 +320,7 @@ class DebugViewModel @Inject constructor(
                     preview.surfaceProvider = previewView.surfaceProvider
 
                     val analysisResolutionSelector = ResolutionSelector.Builder()
-                        .setResolutionStrategy(ResolutionStrategy(android.util.Size(640, 480), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER))
+                        .setResolutionStrategy(ResolutionStrategy(android.util.Size(480, 360), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER))
                         .build()
 
                     // Perf audit P6: same RGBA_8888 zero-copy path as the

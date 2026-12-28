@@ -73,6 +73,7 @@ private object PreferencesKeys {
     val CURSOR_RESPONSE_PROFILE = stringPreferencesKey("cursor_response_profile")
     val GPU_ACCELERATION_ENABLED = booleanPreferencesKey("gpu_acceleration_enabled")
     val GPU_DEFAULT_MIGRATED_V2 = booleanPreferencesKey("gpu_default_migrated_v2")
+    val AUTO_FPS_MATCH = booleanPreferencesKey("auto_fps_match")
 }
 
 @Singleton
@@ -355,6 +356,13 @@ class SettingsRepositoryImpl @Inject constructor(
         Timber.d("Updated gpuAccelerationEnabled: %b", enabled)
     }
 
+    override suspend fun updateAutoFpsMatch(enabled: Boolean) {
+        dataStore.edit { preferences ->
+            preferences[PreferencesKeys.AUTO_FPS_MATCH] = enabled
+        }
+        Timber.d("Updated autoFpsMatch: %b", enabled)
+    }
+
     override suspend fun updateGestureAction(key: String, action: String) {
         val parsedAction = runCatching { GestureAction.valueOf(action) }
             .getOrElse { exception ->
@@ -547,6 +555,7 @@ class SettingsRepositoryImpl @Inject constructor(
                 ?.let { stored -> runCatching { CursorResponseProfile.valueOf(stored) }.getOrNull() }
                 ?: CursorResponseProfile.BALANCED,
             gpuAccelerationEnabled = resolveGpuAcceleration(preferences),
+            autoFpsMatch = preferences[PreferencesKeys.AUTO_FPS_MATCH] ?: false,
         )
     }
 

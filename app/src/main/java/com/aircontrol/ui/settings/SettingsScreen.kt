@@ -178,6 +178,16 @@ fun SettingsScreen(
                         onOptionSelected = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateAnalysisFps(it) },
                         labelMapper = { stringResource(R.string.settings_analysis_fps_value, it) },
                     )
+                    Spacer(modifier = Modifier.height(Dimens.spacing12))
+                    SettingSwitchRow(
+                        title = stringResource(R.string.settings_auto_fps_match),
+                        subtitle = stringResource(R.string.settings_auto_fps_match_subtitle),
+                        checked = preferences.autoFpsMatch,
+                        onCheckedChange = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            viewModel.updateAutoFpsMatch(it)
+                        },
+                    )
                 }
             }
 

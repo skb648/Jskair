@@ -113,6 +113,8 @@
     <string name="settings_hand_preference">हाथ की प्राथमिकता</string>
     <string name="settings_analysis_fps">विश्लेषण FPS</string>
     <string name="settings_analysis_fps_value">%d FPS</string>
+    <string name="settings_auto_fps_match">सेंसर FPS मैच (स्मूथ)</string>
+    <string name="settings_auto_fps_match_subtitle">24-पर-30 माइक्रो-स्टटर खत्म करने के लिए सीधे कैमरा फ्रेम रेट से सिंक करें</string>
     <string name="settings_cursor_enabled">कर्सर सक्षम</string>
     <string name="settings_haptic_feedback">हैप्टिक फीडबैक</string>
     <string name="settings_cursor_speed">कर्सर स्मूदिंग</string>

@@ -113,6 +113,8 @@
     <string name="settings_hand_preference">Hand Preference</string>
     <string name="settings_analysis_fps">Analysis FPS</string>
     <string name="settings_analysis_fps_value">%d FPS</string>
+    <string name="settings_auto_fps_match">Match Sensor FPS (Smooth)</string>
+    <string name="settings_auto_fps_match_subtitle">Sync directly to your camera frame rate to eliminate 24-on-30 micro-stutter</string>
     <string name="settings_cursor_enabled">Cursor Enabled</string>
     <string name="settings_haptic_feedback">Haptic Feedback</string>
     <string name="settings_cursor_speed">Cursor Smoothing</string>

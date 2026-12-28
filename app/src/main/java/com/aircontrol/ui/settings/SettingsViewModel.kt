@@ -242,4 +242,10 @@ class SettingsViewModel @Inject constructor(
             settingsRepository.updateGpuAccelerationEnabled(enabled)
         }
     }
+
+    fun updateAutoFpsMatch(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.updateAutoFpsMatch(enabled)
+        }
+    }
 }
