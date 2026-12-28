@@ -496,4 +496,15 @@
     <string name="status_pill_standby">○ प्रतीक्षा</string>
     <string name="status_pill_paused">⏸ रुका</string>
     <string name="status_pill_action_flash">⚡ %1$s</string>
+    <string name="settings_battery_guard_title">बैकग्राउंड सुरक्षा गाइड</string>
+    <string name="settings_battery_guard_unrestricted">अनरिस्ट्रिक्टेड (बेहतर)</string>
+    <string name="settings_battery_guard_restricted">सीमित — बैकग्राउंड चलाने के लिए टैप करें</string>
+    <string name="oem_battery_hint_samsung">Samsung One UI: बैटरी → Unrestricted चुनें और AirControl को Never sleeping apps में जोड़ें।</string>
+    <string name="oem_battery_hint_xiaomi">Xiaomi HyperOS/MIUI: Autostart चालू करें और बैटरी सेवर को No restrictions रखें।</string>
+    <string name="oem_battery_hint_vivo">Vivo: बैकग्राउंड पावर अनुमति दें और Autostart चालू करें।</string>
+    <string name="oem_battery_hint_oppo">Oppo/Realme: बैकग्राउंड गतिविधि अनुमति दें और Auto-launch चालू करें।</string>
+    <string name="oem_battery_hint_oneplus">OnePlus: बैटरी ऑप्टिमाइज़ेशन बंद (Don\'t optimize) करें और बैकग्राउंड अनुमति दें।</string>
+    <string name="oem_battery_hint_generic">बैकग्राउंड में भरोसेमंद ट्रैकिंग के लिए AirControl की बैटरी सेटिंग Unrestricted रखें।</string>
+    <string name="settings_export_diagnostics">डायग्नोस्टिक रिपोर्ट शेयर करें</string>
+    <string name="settings_export_diagnostics_subtitle">ऑफ़लाइन FPS, लेटेंसी, डेलिगेट और स्टेज लॉग शेयर करें (बिना इंटरनेट)</string>
 </resources>

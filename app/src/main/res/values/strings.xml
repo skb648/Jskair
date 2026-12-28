@@ -505,4 +505,15 @@
     <string name="status_pill_standby">○ STANDBY</string>
     <string name="status_pill_paused">⏸ PAUSED</string>
     <string name="status_pill_action_flash">⚡ %1$s</string>
+    <string name="settings_battery_guard_title">Background Survival Guard</string>
+    <string name="settings_battery_guard_unrestricted">Unrestricted (recommended)</string>
+    <string name="settings_battery_guard_restricted">Optimized — tap to allow background running</string>
+    <string name="oem_battery_hint_samsung">On Samsung One UI: Battery → Unrestricted, and add AirControl to Never sleeping apps.</string>
+    <string name="oem_battery_hint_xiaomi">On Xiaomi HyperOS/MIUI: Enable Autostart and set Battery saver to No restrictions.</string>
+    <string name="oem_battery_hint_vivo">On Vivo: Allow Background power consumption and enable Autostart.</string>
+    <string name="oem_battery_hint_oppo">On Oppo/Realme: Allow Background activity and enable Auto-launch.</string>
+    <string name="oem_battery_hint_oneplus">On OnePlus: Set Battery optimization to Don\'t optimize and allow background activity.</string>
+    <string name="oem_battery_hint_generic">Set AirControl battery usage to Unrestricted so tracking stays reliable in the background.</string>
+    <string name="settings_export_diagnostics">Export Diagnostic Report</string>
+    <string name="settings_export_diagnostics_subtitle">Share offline FPS, latency, delegate, and stage logs (no internet used)</string>
 </resources>
