@@ -1,5 +1,6 @@
 package com.aircontrol.tracking
 
+import android.app.Application
 import android.graphics.Bitmap
 import com.google.mediapipe.framework.image.BitmapImageBuilder
 import org.junit.Assert.assertFalse
@@ -8,8 +9,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = Application::class)
 class PooledBitmapReuseTest {
 
     @Test
