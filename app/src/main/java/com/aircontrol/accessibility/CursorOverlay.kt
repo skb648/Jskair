@@ -384,6 +384,6 @@ class CursorOverlay(
 
     companion object {
         private const val SETTLE_EPSILON_PX = 0.15f
-        private const val INTERP_SPEED = 95f
+        private const val INTERP_SPEED = 155f
     }
 }

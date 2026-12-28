@@ -638,17 +638,14 @@ class SwipeIntentArbiter(
          * two frames' worth of settling instead of requiring an uninterrupted stillness
          * the hand can rarely hold.
          */
-        const val REARM_STILLNESS_MS = 150L
+        const val REARM_STILLNESS_MS = 110L
 
         /**
          * How long a candidate must stay true before it may commit; see the note at the
-         * commit decision. Two to three frames at the frame rates this app runs at: just
-         * long enough that a one-frame landmark glitch cannot be an action, and short
-         * enough that the commit still lands inside the 150-300 ms of a real throw
-         * rather than after it. Curvature, not waiting, is what separates a wave from a
-         * swipe - see [MAX_HEADING_DRIFT_DEG].
+         * commit decision. ~2 frames at 30 fps: still rejects single-frame glitches
+         * while shaving ~20 ms of latency off every deliberate swipe.
          */
-        const val MIN_CANDIDATE_MS = 80L
+        const val MIN_CANDIDATE_MS = 60L
 
         /** Never let one frame credit more than this, whatever the frame interval was. */
         const val MAX_REARM_STEP_MS = 80L

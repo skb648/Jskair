@@ -15,25 +15,25 @@ enum class CursorResponseProfile(
     val directVsyncSnap: Boolean,
 ) {
     /**
-     * Instant: light smoothing and a small velocity lead (~8 ms) for fast users. Still glides on
-     * VSYNC so low camera frame rates do not look like stutter.
+     * Instant: ultra-low-latency direct VSYNC snap with light smoothing and ~12 ms velocity lead.
      */
     INSTANT(
-        minCutoff = 1.6f,
-        beta = 6.0f,
-        leadMs = 8.0f,
-        deadZoneNormalized = 0.0012f,
-        directVsyncSnap = false,
+        minCutoff = 2.0f,
+        beta = 8.0f,
+        leadMs = 12.0f,
+        deadZoneNormalized = 0.0010f,
+        directVsyncSnap = true,
     ),
 
     /**
-     * Balanced (default): steady at rest, responsive in motion, no prediction overshoot.
+     * Balanced (default): steady at rest via stillness lock, crisp and responsive in motion
+     * with a subtle 4 ms velocity lead to offset camera + inference delay.
      */
     BALANCED(
-        minCutoff = 1.1f,
-        beta = 3.5f,
-        leadMs = 0.0f,
-        deadZoneNormalized = 0.0016f,
+        minCutoff = 1.3f,
+        beta = 4.5f,
+        leadMs = 4.0f,
+        deadZoneNormalized = 0.0014f,
         directVsyncSnap = false,
     ),
 

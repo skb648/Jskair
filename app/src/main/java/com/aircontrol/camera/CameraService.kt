@@ -175,6 +175,32 @@ class CameraService : LifecycleService() {
         private const val TEARDOWN_WAIT_MS = 3_000L
         private const val ORIENTATION_HYSTERESIS_DEG = 10
         private const val SEVERE_FPS_CAP = 5
+
+        /**
+         * Selects the best Camera2 AE target FPS range for [desiredFps].
+         *
+         * Previously, ranges with `upper <= targetMax` were preferred first, which
+         * locked devices offering `[15, 15], [15, 30], [30, 30]` down to `[15, 15]`
+         * whenever `desiredFps = 24` (halving tracking smoothness and doubling
+         * latency). Now we prefer ranges with `upper >= targetMax` (closest upper,
+         * then highest lower so AE stays responsive in normal lighting), and let
+         * [AdaptiveFpsController] pace software frames down to [desiredFps].
+         */
+        internal fun selectPreferredFpsRange(
+            ranges: Array<android.util.Range<Int>>,
+            desiredFps: Int,
+        ): android.util.Range<Int>? {
+            if (ranges.isEmpty()) return null
+            val targetMax = desiredFps.coerceAtLeast(15)
+            return ranges
+                .filter { it.upper >= targetMax }
+                .minWithOrNull(
+                    compareBy<android.util.Range<Int>> { it.upper }.thenByDescending { it.lower },
+                )
+                ?: ranges.maxWithOrNull(
+                    compareBy<android.util.Range<Int>> { it.upper }.thenBy { it.lower },
+                )
+        }
     }
 
     private var instanceId: Long = 0L
@@ -1165,15 +1191,7 @@ class CameraService : LifecycleService() {
     private fun applySupportedFpsRange(builder: ImageAnalysis.Builder, desiredFps: Int) {
         runCatching {
             val ranges = cachedFpsRanges ?: return
-            val targetMax = desiredFps.coerceAtLeast(15)
-            val selected = ranges
-                .filter { it.upper <= targetMax }
-                .maxWithOrNull(compareBy<android.util.Range<Int>> { it.upper }.thenBy { it.lower })
-                ?: ranges
-                    .filter { it.upper >= targetMax }
-                    .minWithOrNull(compareBy<android.util.Range<Int>> { it.upper }.thenByDescending { it.lower })
-                ?: ranges.maxByOrNull { it.upper }
-                ?: return
+            val selected = selectPreferredFpsRange(ranges, desiredFps) ?: return
             androidx.camera.camera2.interop.Camera2Interop.Extender(builder).setCaptureRequestOption(
                 android.hardware.camera2.CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
                 selected,
@@ -1639,9 +1657,16 @@ class CameraService : LifecycleService() {
                     android.graphics.Canvas(targetBitmap)
                 }
             }
+            // Skip bilinear filtering for exact 1:1 rotation/mirror copies (100% of frames),
+            // avoiding unnecessary per-pixel interpolation overhead on the CPU.
+            val isUnscaled = if (rotationDegrees == 90 || rotationDegrees == 270) {
+                srcW == targetH && srcH == targetW
+            } else {
+                srcW == targetW && srcH == targetH
+            }
             // Opaque full-frame camera bitmap overwrites every pixel of targetBitmap;
             // skipping PorterDuff.CLEAR saves a full 640x480 memory fill per frame.
-            canvas.drawBitmap(sourceBitmap, matrix, bitmapPaint)
+            canvas.drawBitmap(sourceBitmap, matrix, if (isUnscaled) null else bitmapPaint)
             if (targetBitmap.isRecycled) return null
             BitmapImageBuilder(targetBitmap).build()
         } catch (e: Exception) {
@@ -2076,7 +2101,7 @@ class CameraService : LifecycleService() {
                 }
             }
             com.aircontrol.tracking.ThermalStatus.LIGHT -> {
-                val lightCap = minOf(configuredFps, if (configuredFps >= 24) 15 else 10)
+                val lightCap = minOf(configuredFps, if (configuredFps >= 30) 24 else 15)
                 if (thermalPaused) {
                     beginThermalRecoveryIfPaused(targetCapAfterRamp = lightCap)
                 } else if (postRecoveryFps <= 0 && !isSevereThrottled()) {

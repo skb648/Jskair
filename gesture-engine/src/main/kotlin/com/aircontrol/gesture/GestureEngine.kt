@@ -991,7 +991,7 @@ class GestureEngine(
         private const val LOW_CONFIDENCE_MIN_FRAMES = 3
         private const val LOW_CONFIDENCE_EXIT_FRAMES = 3
         private const val LOW_CONFIDENCE_DEBOUNCE_FRAMES = 7
-        private const val LOW_CONFIDENCE_SMOOTHER_MIN_CUTOFF = 2.0f
+        private const val LOW_CONFIDENCE_SMOOTHER_MIN_CUTOFF = 0.6f
         private const val PALM_HOME_MIN_ARMED_MS = 1200L
         private const val EPSILON = 1e-6f
     }

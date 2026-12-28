@@ -1792,7 +1792,7 @@ class GestureControlAccessibilityService : AccessibilityService() {
             scope = serviceScope,
             policy = HoverResolvePolicy(
                 moveThresholdPx = 4f * density,
-                resolveIntervalMs = 35L,
+                resolveIntervalMs = 65L,
             ),
             snapshotProvider = { x, y ->
                 // Runs on Dispatchers.Default (binder calls are safe off-main).
@@ -2375,9 +2375,9 @@ class GestureControlAccessibilityService : AccessibilityService() {
         // Anchors cursor rock-solid throughout full pinch click without drift or jitter
         private const val CURSOR_FREEZE_MS_PINCH = 350L
 
-        // Fast, lag-free cursor tracking with crisp jitter damping
-        private const val DEFAULT_CURSOR_SMOOTHER_MIN_CUTOFF = 1.1f
-        private const val DEFAULT_CURSOR_SMOOTHER_BETA = 3.5f
+        // Fast, lag-free cursor tracking with crisp jitter damping (matches BALANCED profile)
+        private const val DEFAULT_CURSOR_SMOOTHER_MIN_CUTOFF = 1.3f
+        private const val DEFAULT_CURSOR_SMOOTHER_BETA = 4.5f
 
         // Smoothing slider range (minCutoff in Hz). Higher cutoff = less lag.
         private const val MIN_SMOOTHING_CUTOFF = 0.5f
