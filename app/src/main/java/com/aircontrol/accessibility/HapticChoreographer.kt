@@ -49,35 +49,45 @@ class HapticChoreographer(private val context: Context) {
 
     @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
     private fun tryPlayComposition(vib: Vibrator, cue: HapticCue): Boolean {
-        val primitives = when (cue) {
-            HapticCue.HOVER_TICK -> intArrayOf(VibrationEffect.Composition.PRIMITIVE_TICK)
-            HapticCue.ARMED -> intArrayOf(
-                VibrationEffect.Composition.PRIMITIVE_TICK,
-                VibrationEffect.Composition.PRIMITIVE_CLICK,
-            )
-            HapticCue.DISARMED -> intArrayOf(VibrationEffect.Composition.PRIMITIVE_TICK)
-            HapticCue.PINCH_CLICK -> intArrayOf(VibrationEffect.Composition.PRIMITIVE_CLICK)
-            HapticCue.SWIPE_THUD -> intArrayOf(
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    VibrationEffect.Composition.PRIMITIVE_THUD
-                } else {
-                    VibrationEffect.Composition.PRIMITIVE_CLICK
-                },
-            )
-        }
-        val supported = runCatching { vib.areAllPrimitivesSupported(*primitives) }.getOrDefault(false)
+        val supported = runCatching {
+            when (cue) {
+                HapticCue.HOVER_TICK, HapticCue.DISARMED ->
+                    vib.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_TICK)
+                HapticCue.ARMED ->
+                    vib.areAllPrimitivesSupported(
+                        VibrationEffect.Composition.PRIMITIVE_TICK,
+                        VibrationEffect.Composition.PRIMITIVE_CLICK,
+                    )
+                HapticCue.PINCH_CLICK ->
+                    vib.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_CLICK)
+                HapticCue.SWIPE_THUD ->
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        vib.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_THUD)
+                    } else {
+                        vib.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_CLICK)
+                    }
+            }
+        }.getOrDefault(false)
         if (!supported) return false
 
         val comp = VibrationEffect.startComposition()
         when (cue) {
-            HapticCue.HOVER_TICK -> comp.addPrimitive(primitives[0], 0.35f)
+            HapticCue.HOVER_TICK ->
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.35f)
             HapticCue.ARMED -> {
-                comp.addPrimitive(primitives[0], 0.45f)
-                comp.addPrimitive(primitives[1], 0.70f, 38)
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.45f)
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.70f, 38)
             }
-            HapticCue.DISARMED -> comp.addPrimitive(primitives[0], 0.25f)
-            HapticCue.PINCH_CLICK -> comp.addPrimitive(primitives[0], 0.85f)
-            HapticCue.SWIPE_THUD -> comp.addPrimitive(primitives[0], 0.60f)
+            HapticCue.DISARMED ->
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.25f)
+            HapticCue.PINCH_CLICK ->
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.85f)
+            HapticCue.SWIPE_THUD ->
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_THUD, 0.60f)
+                } else {
+                    comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.60f)
+                }
         }
         vib.vibrate(comp.compose())
         return true
