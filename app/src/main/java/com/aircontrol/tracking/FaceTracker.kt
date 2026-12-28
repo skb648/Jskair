@@ -186,7 +186,10 @@ class FaceTrackerImpl @Inject constructor(
             onConsumed?.invoke()
             return false
         }
-        if (isClosing || !_isInitialized) {
+        if (isClosing || !_isInitialized || isRecycledBitmapImage(mpImage)) {
+            if (_isInitialized && !isClosing) {
+                Timber.e("Refusing recycled bitmap MPImage in FaceTracker to avoid native crash")
+            }
             inFlight.release(reservationToken)
             onConsumed?.invoke()
             return false

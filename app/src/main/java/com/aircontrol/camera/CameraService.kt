@@ -262,7 +262,10 @@ class CameraService : LifecycleService() {
                 Bitmap.Config.ARGB_8888,
             )
         },
-        destroy = { bitmap -> if (!bitmap.isRecycled) bitmap.recycle() },
+        destroy = { bitmap ->
+            synchronized(canvasLock) { reusableBitmapCanvases.remove(bitmap) }
+            if (!bitmap.isRecycled) bitmap.recycle()
+        },
     )
 
     @Volatile
@@ -1130,6 +1133,7 @@ class CameraService : LifecycleService() {
         }
     }
 
+    private val canvasLock = Any()
     private val reusableBitmapCanvases = java.util.WeakHashMap<Bitmap, android.graphics.Canvas>(FRAME_BUFFER_SLOTS)
 
     @androidx.annotation.OptIn(androidx.camera.camera2.interop.ExperimentalCamera2Interop::class)
@@ -1474,6 +1478,11 @@ class CameraService : LifecycleService() {
                 PerfTelemetry.recordFrameDroppedBackpressure()
                 return
             }
+            if (bitmap.isRecycled) {
+                frameBitmaps.discard(bitmap)
+                PerfTelemetry.recordFrameDroppedConversion()
+                return
+            }
             leased = bitmap
 
             val conversionStart = SystemClock.elapsedRealtime()
@@ -1495,8 +1504,12 @@ class CameraService : LifecycleService() {
             val generation = lifecycleGeneration
             val eyeChannelWanted = eyeTrackingEnabled && faceTracker.isInitialized()
             val handChannelWanted = !eyeOnlyMode || !eyeChannelWanted
-            // When both channels run concurrently, give FaceTracker its own MPImage wrapper
-            // over the leased bitmap so closing one wrapper never interferes with the other.
+            // Do NOT call MPImage.close() on pooled bitmaps: MediaPipe's
+            // BitmapImageContainer.close() calls bitmap.recycle(), which caused a
+            // native SIGSEGV on the very next frame (AndroidBitmap_lockPixels() == -2)
+            // when SlotPool returned the recycled bitmap to the free list (or when
+            // two concurrent channels shared it). SlotPool.destroy owns recycling
+            // exclusively, only after drain() retires the slot and all leases complete.
             val faceMpImage = if (handChannelWanted && eyeChannelWanted) {
                 runCatching { BitmapImageBuilder(bitmap).build() }.getOrNull()
             } else if (eyeChannelWanted) {
@@ -1507,7 +1520,6 @@ class CameraService : LifecycleService() {
             val effectiveEyeWanted = eyeChannelWanted && faceMpImage != null
             val effectiveConsumers = (if (handChannelWanted) 1 else 0) + (if (effectiveEyeWanted) 1 else 0)
             if (effectiveConsumers <= 0) {
-                runCatching { mpImage.close() }
                 releaseOnFailure = !bitmap.isRecycled
                 return
             }
@@ -1518,7 +1530,7 @@ class CameraService : LifecycleService() {
                 createdAtMs = startMs,
                 consumerCount = effectiveConsumers,
                 onReleased = {
-                    frameBitmaps.release(bitmap)
+                    if (bitmap.isRecycled) frameBitmaps.discard(bitmap) else frameBitmaps.release(bitmap)
                 },
                 onViolation = { reason ->
                     Timber.e("Frame ownership violation frame=%d generation=%d bitmap=%d: %s", frameId, generation, System.identityHashCode(bitmap), reason)
@@ -1531,12 +1543,10 @@ class CameraService : LifecycleService() {
                 ownership.markSubmitted(com.aircontrol.tracking.FrameOwnership.Consumer.HAND)
                 try {
                     handTracker.processFrame(mpImage, startMs) {
-                        runCatching { mpImage.close() }
                         ownership.markCompleted(com.aircontrol.tracking.FrameOwnership.Consumer.HAND)
                         PerfTelemetry.recordHandFrameCompleted(frameId, SystemClock.elapsedRealtime() - startMs)
                     }
                 } catch (e: Throwable) {
-                    runCatching { mpImage.close() }
                     ownership.markCompleted(com.aircontrol.tracking.FrameOwnership.Consumer.HAND)
                     CrashGuard.report("hand frame $frameId", e)
                 }
@@ -1546,12 +1556,10 @@ class CameraService : LifecycleService() {
                 ownership.markSubmitted(com.aircontrol.tracking.FrameOwnership.Consumer.FACE)
                 try {
                     faceTracker.processFrame(faceMpImage, startMs) {
-                        runCatching { faceMpImage.close() }
                         ownership.markCompleted(com.aircontrol.tracking.FrameOwnership.Consumer.FACE)
                         PerfTelemetry.recordFaceFrameCompleted(frameId, SystemClock.elapsedRealtime() - startMs)
                     }
                 } catch (e: Throwable) {
-                    runCatching { faceMpImage.close() }
                     ownership.markCompleted(com.aircontrol.tracking.FrameOwnership.Consumer.FACE)
                     CrashGuard.report("face frame $frameId", e)
                 }
@@ -1576,6 +1584,7 @@ class CameraService : LifecycleService() {
      * [targetBitmap], and wraps it as a MediaPipe image that shares — does not own — those pixels.
      */
     private fun convertIntoLeasedBitmap(targetBitmap: Bitmap, imageProxy: ImageProxy): MPImage? {
+        if (targetBitmap.isRecycled) return null
         return try {
             // Perf audit P6: with RGBA_8888 output (the default bind path) toBitmap() wraps/copies
             // depending on CameraX buffer alignment; never recycle the returned bitmap because
@@ -1624,12 +1633,16 @@ class CameraService : LifecycleService() {
                     }
                 }
             }
-            val canvas = reusableBitmapCanvases.getOrPut(targetBitmap) {
-                android.graphics.Canvas(targetBitmap)
+            val canvas = synchronized(canvasLock) {
+                if (targetBitmap.isRecycled) return null
+                reusableBitmapCanvases.getOrPut(targetBitmap) {
+                    android.graphics.Canvas(targetBitmap)
+                }
             }
             // Opaque full-frame camera bitmap overwrites every pixel of targetBitmap;
             // skipping PorterDuff.CLEAR saves a full 640x480 memory fill per frame.
             canvas.drawBitmap(sourceBitmap, matrix, bitmapPaint)
+            if (targetBitmap.isRecycled) return null
             BitmapImageBuilder(targetBitmap).build()
         } catch (e: Exception) {
             Timber.e(e, "Frame conversion failed")

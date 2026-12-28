@@ -380,12 +380,13 @@ class DebugViewModel @Inject constructor(
         val idle = CompletableDeferred<Unit>()
         debugFrameIdle = idle
         var ownedBitmap: Bitmap? = null
-        var ownedMpImage: MPImage? = null
         var completed = false
         fun complete() {
             if (completed) return
             completed = true
-            runCatching { ownedMpImage?.close() }
+            // Do NOT call mpImage.close(): MediaPipe's BitmapImageContainer.close()
+            // calls bitmap.recycle(), which would defeat reuse (and risk native SIGSEGV
+            // if reused). reusableDebugBitmap owns the bitmap lifecycle instead.
             ownedBitmap?.let { bitmap ->
                 synchronized(this) {
                     if (reusableDebugBitmap == null && !bitmap.isRecycled) {
@@ -404,10 +405,9 @@ class DebugViewModel @Inject constructor(
             }
             val (mpImage, bitmap) = converted
             ownedBitmap = bitmap
-            ownedMpImage = mpImage
             val accepted = handTracker.processFrame(mpImage, SystemClock.elapsedRealtime()) {
-                // MediaPipe has finished reading the pixels. Only now may the
-                // MPImage be closed and the bitmap returned to the idle pool.
+                // MediaPipe has finished reading the pixels. Return the live
+                // bitmap to the idle pool without calling MPImage.close().
                 complete()
             }
             if (!accepted) {
@@ -422,11 +422,8 @@ class DebugViewModel @Inject constructor(
     }
 
     private fun imageProxyToMPImage(imageProxy: ImageProxy): Pair<MPImage, Bitmap>? {
-        var rawBitmap: Bitmap? = null
-        var targetBitmap: Bitmap? = null
         return try {
             val raw = imageProxy.toBitmap()
-            rawBitmap = raw
             val rotationDegrees = imageProxy.imageInfo.rotationDegrees
             val targetWidth = if (rotationDegrees == 90 || rotationDegrees == 270) raw.height else raw.width
             val targetHeight = if (rotationDegrees == 90 || rotationDegrees == 270) raw.width else raw.height
@@ -448,7 +445,6 @@ class DebugViewModel @Inject constructor(
                     debugBitmapHeight = targetHeight
                 }
             }
-            targetBitmap = target
 
             val matrix = Matrix()
             when (rotationDegrees) {
@@ -460,17 +456,14 @@ class DebugViewModel @Inject constructor(
             val canvas = android.graphics.Canvas(target)
             canvas.drawColor(android.graphics.Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
             canvas.drawBitmap(raw, matrix, null)
+            if (target.isRecycled) return null
             BitmapImageBuilder(target).build() to target
         } catch (e: Throwable) {
             Timber.e(e, "Error converting debug ImageProxy to MPImage")
             null
-        } finally {
-            rawBitmap?.let { raw ->
-                if (raw !== targetBitmap && !raw.isRecycled) {
-                    raw.recycle()
-                }
-            }
         }
+        // Do not recycle rawBitmap: with OUTPUT_IMAGE_FORMAT_RGBA_8888, ImageProxy.toBitmap()
+        // may wrap storage owned by CameraX (matches CameraService.convertIntoLeasedBitmap).
     }
 
     fun stopTracking(context: Context) {
