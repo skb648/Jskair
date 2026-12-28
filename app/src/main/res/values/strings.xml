@@ -500,4 +500,9 @@
     <string name="hid_state_connecting">Connecting…</string>
     <string name="hid_state_connected">Connected</string>
     <string name="hid_state_error">Error</string>
+    <string name="status_pill_armed">● ARMED</string>
+    <string name="status_pill_arming">◐ ARMING</string>
+    <string name="status_pill_standby">○ STANDBY</string>
+    <string name="status_pill_paused">⏸ PAUSED</string>
+    <string name="status_pill_action_flash">⚡ %1$s</string>
 </resources>

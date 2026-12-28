@@ -83,6 +83,9 @@ class GestureControlAccessibilityService : AccessibilityService() {
     // Overlays (must only be touched on the main thread).
     private var cursorOverlay: CursorOverlay? = null
     private var statusOverlay: StatusOverlay? = null
+    private val hapticChoreographer by lazy(LazyThreadSafetyMode.NONE) {
+        HapticChoreographer(this)
+    }
 
     // Native-like cursor hover resolver (main-thread entry, background scan).
     private var hoverMonitor: CursorHoverMonitor? = null
@@ -153,29 +156,10 @@ class GestureControlAccessibilityService : AccessibilityService() {
     }
 
     private fun performDwellHaptic(isClick: Boolean) {
-        if (!currentPreferences.hapticFeedback) return
-        runCatching {
-            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? android.os.VibratorManager
-                vm?.defaultVibrator ?: (getSystemService(Context.VIBRATOR_SERVICE) as? android.os.Vibrator)
-            } else {
-                @Suppress("DEPRECATION")
-                getSystemService(Context.VIBRATOR_SERVICE) as? android.os.Vibrator
-            }
-            if (vibrator?.hasVibrator() == true) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    val effect = if (isClick) {
-                        android.os.VibrationEffect.createPredefined(android.os.VibrationEffect.EFFECT_CLICK)
-                    } else {
-                        android.os.VibrationEffect.createPredefined(android.os.VibrationEffect.EFFECT_TICK)
-                    }
-                    vibrator.vibrate(effect)
-                } else {
-                    @Suppress("DEPRECATION")
-                    vibrator.vibrate(if (isClick) 25L else 10L)
-                }
-            }
-        }
+        hapticChoreographer.play(
+            if (isClick) HapticCue.PINCH_CLICK else HapticCue.HOVER_TICK,
+            enabled = currentPreferences.hapticFeedback,
+        )
     }
 
     // Fix A8 (full): dwell intent detection. A dwell click now requires a
@@ -818,7 +802,30 @@ class GestureControlAccessibilityService : AccessibilityService() {
                     // gestures (or killing the process).
                     runCatching {
                         if (prefs.statusPillEnabled && statusOverlay == null) {
-                            statusOverlay = StatusOverlay(this@GestureControlAccessibilityService)
+                            statusOverlay = StatusOverlay(this@GestureControlAccessibilityService).apply {
+                                onTap = {
+                                    hapticChoreographer.play(HapticCue.HOVER_TICK, currentPreferences.hapticFeedback)
+                                    val action = if (CameraService.isPaused.value) {
+                                        CameraService.ACTION_RESUME
+                                    } else {
+                                        CameraService.ACTION_PAUSE
+                                    }
+                                    runCatching {
+                                        startService(
+                                            android.content.Intent(this@GestureControlAccessibilityService, CameraService::class.java)
+                                                .setAction(action),
+                                        )
+                                    }
+                                }
+                                onLongPress = {
+                                    hapticChoreographer.play(HapticCue.ARMED, currentPreferences.hapticFeedback)
+                                    runCatching {
+                                        val launch = packageManager.getLaunchIntentForPackage(packageName)
+                                            ?.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        if (launch != null) startActivity(launch)
+                                    }
+                                }
+                            }
                         } else if (!prefs.statusPillEnabled && statusOverlay != null) {
                             statusOverlay?.remove()
                             statusOverlay = null
@@ -841,6 +848,7 @@ class GestureControlAccessibilityService : AccessibilityService() {
                     applyCursorSmoothing(prefs.cursorSmoothing, prefs.cursorResponseProfile)
                     cursorOverlay?.setDirectVsyncSnap(prefs.cursorResponseProfile.directVsyncSnap)
                     cursorOverlay?.setReducedMotion(prefs.reducedMotion)
+                    statusOverlay?.setReducedMotion(prefs.reducedMotion)
                     // Fix B-1: the armed ring on the cursor dot was never driven,
                     // so there was no way to tell whether the app was listening.
                     val armedNow = gestureDetector?.engineState?.value.let {
@@ -1521,6 +1529,7 @@ class GestureControlAccessibilityService : AccessibilityService() {
                 freezeCursorBriefly(CURSOR_FREEZE_MS_GESTURE)
                 cursorX = cursorState?.x ?: 0f
                 cursorY = cursorState?.y ?: 0f
+                hapticChoreographer.play(HapticCue.SWIPE_THUD, currentPreferences.hapticFeedback)
                 serviceScope.launch(Dispatchers.Main) { cursorOverlay?.flashSwipe(event.direction) }
             }
             is GestureEvent.PoseTriggered,
@@ -1531,8 +1540,14 @@ class GestureControlAccessibilityService : AccessibilityService() {
                 cursorX = cursorState?.x ?: 0f
                 cursorY = cursorState?.y ?: 0f
             }
-            is GestureEvent.Armed,
-            is GestureEvent.Disarmed -> { cursorX = 0f; cursorY = 0f }
+            is GestureEvent.Armed -> {
+                hapticChoreographer.play(HapticCue.ARMED, currentPreferences.hapticFeedback)
+                cursorX = 0f; cursorY = 0f
+            }
+            is GestureEvent.Disarmed -> {
+                hapticChoreographer.play(HapticCue.DISARMED, currentPreferences.hapticFeedback)
+                cursorX = 0f; cursorY = 0f
+            }
             is GestureEvent.CursorMoved -> return
         }
 

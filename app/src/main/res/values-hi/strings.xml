@@ -491,4 +491,9 @@
     <string name="hid_state_connecting">कनेक्ट हो रहा है…</string>
     <string name="hid_state_connected">कनेक्टेड</string>
     <string name="hid_state_error">त्रुटि</string>
+    <string name="status_pill_armed">● सक्रिय</string>
+    <string name="status_pill_arming">◐ तैयार</string>
+    <string name="status_pill_standby">○ प्रतीक्षा</string>
+    <string name="status_pill_paused">⏸ रुका</string>
+    <string name="status_pill_action_flash">⚡ %1$s</string>
 </resources>
