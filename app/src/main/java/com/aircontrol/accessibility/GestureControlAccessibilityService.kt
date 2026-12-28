@@ -14,6 +14,7 @@ import android.widget.Toast
 import androidx.core.content.ContextCompat
 import com.aircontrol.BuildConfig
 import com.aircontrol.R
+import com.aircontrol.camera.CameraService
 import com.aircontrol.control.CursorController
 import com.aircontrol.data.model.UserPreferences
 import com.aircontrol.data.repository.SettingsRepository
