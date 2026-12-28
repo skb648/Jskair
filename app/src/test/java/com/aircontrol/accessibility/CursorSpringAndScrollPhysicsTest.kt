@@ -57,8 +57,8 @@ class CursorSpringAndScrollPhysicsTest {
 
     @Test
     fun `safeScrollPath honors distanceScale and stays safely within screen bounds`() {
-        val normal = ActionDispatcher.safeScrollPath(500f, 1000f, 0f, -1f, 1000, 2000, distanceScale = 1f)
-        val fast = ActionDispatcher.safeScrollPath(500f, 1000f, 0f, -1f, 1000, 2000, distanceScale = 1.45f)
+        val normal = ActionDispatcher.safeScrollPath(500f, 1400f, 0f, -1f, 1000, 2000, distanceScale = 1f)
+        val fast = ActionDispatcher.safeScrollPath(500f, 1400f, 0f, -1f, 1000, 2000, distanceScale = 1.45f)
         assertTrue("fast scroll moves further up", fast[3] < normal[3])
         assertTrue("fast scroll stays above top edge margin", fast[3] >= 200f)
     }
