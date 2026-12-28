@@ -63,6 +63,8 @@ class CursorOverlay(
     private var hasInitialized = false
     private var vsyncRunning = false
     private var lastFrameNanos = 0L
+    private var velocityX = 0f
+    private var velocityY = 0f
 
     /**
      * Notified with the APPLIED logical position (screen px) on position updates.
@@ -96,19 +98,28 @@ class CursorOverlay(
             val dx = currentScreenX - renderedScreenX
             val dy = currentScreenY - renderedScreenY
 
-            if (reducedMotion || directVsyncSnap || (abs(dx) < SETTLE_EPSILON_PX && abs(dy) < SETTLE_EPSILON_PX)) {
+            if (reducedMotion || directVsyncSnap ||
+                (abs(dx) < SETTLE_EPSILON_PX && abs(dy) < SETTLE_EPSILON_PX &&
+                    abs(velocityX) < SETTLE_VELOCITY_PX_S && abs(velocityY) < SETTLE_VELOCITY_PX_S)
+            ) {
                 renderedScreenX = currentScreenX
                 renderedScreenY = currentScreenY
+                velocityX = 0f
+                velocityY = 0f
                 applyTranslation(renderedScreenX, renderedScreenY)
                 vsyncRunning = false
                 lastFrameNanos = 0L
                 return
             }
 
-            // Exponential frame-rate-independent smoothing (tau ≈ 18ms -> crisp 120Hz glide)
-            val alpha = 1f - exp(-dtSec * INTERP_SPEED)
-            renderedScreenX += dx * alpha
-            renderedScreenY += dy * alpha
+            // Analytical critically-damped spring: silky 60/90/120 Hz glide, zero overshoot,
+            // unconditionally stable across frame-time spikes.
+            val stepX = stepCriticallyDampedSpring(renderedScreenX, velocityX, currentScreenX, SPRING_OMEGA, dtSec)
+            val stepY = stepCriticallyDampedSpring(renderedScreenY, velocityY, currentScreenY, SPRING_OMEGA, dtSec)
+            renderedScreenX = stepX.first
+            velocityX = stepX.second
+            renderedScreenY = stepY.first
+            velocityY = stepY.second
             applyTranslation(renderedScreenX, renderedScreenY)
 
             Choreographer.getInstance().postFrameCallback(this)
@@ -117,6 +128,21 @@ class CursorOverlay(
 
     fun setArmed(armed: Boolean) {
         cursorView?.isArmed = armed
+        if (armed) cursorView?.setArmingProgress(0f)
+    }
+
+    fun setArmingProgress(progress: Float) {
+        cursorView?.setArmingProgress(progress)
+    }
+
+    fun flashSwipe(direction: com.aircontrol.gesture.model.SwipeDirection) {
+        val angle = when (direction) {
+            com.aircontrol.gesture.model.SwipeDirection.RIGHT -> 0f
+            com.aircontrol.gesture.model.SwipeDirection.DOWN -> 90f
+            com.aircontrol.gesture.model.SwipeDirection.LEFT -> 180f
+            com.aircontrol.gesture.model.SwipeDirection.UP -> -90f
+        }
+        cursorView?.flashSwipe(angle)
     }
 
     fun setDragging(dragging: Boolean) {
@@ -383,7 +409,24 @@ class CursorOverlay(
     }
 
     companion object {
-        private const val SETTLE_EPSILON_PX = 0.15f
-        private const val INTERP_SPEED = 155f
+        private const val SETTLE_EPSILON_PX = 0.25f
+        private const val SETTLE_VELOCITY_PX_S = 12f
+        // Natural angular frequency (rad/s) for critically-damped glide (~35ms to 95%, zero overshoot).
+        private const val SPRING_OMEGA = 68f
+
+        internal fun stepCriticallyDampedSpring(
+            current: Float,
+            velocity: Float,
+            target: Float,
+            omega: Float,
+            dtSec: Float,
+        ): Pair<Float, Float> {
+            val expTerm = exp(-omega * dtSec)
+            val disp = current - target
+            val temp = (velocity + omega * disp) * dtSec
+            val nextVel = (velocity - omega * temp) * expTerm
+            val nextPos = target + (disp + temp) * expTerm
+            return nextPos to nextVel
+        }
     }
 }

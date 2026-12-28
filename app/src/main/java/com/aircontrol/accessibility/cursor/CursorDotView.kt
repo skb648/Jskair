@@ -112,19 +112,45 @@ class CursorDotView(
     private val dragTint = Color.parseColor("#00E5FF")
     private val hoverLockTint = Color.parseColor("#38BDF8")
     private val pinchReadyTint = Color.parseColor("#FFCA28")
+    private val armingTint = Color.parseColor("#FFB300")
+
+    private val armingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = armingTint
+        style = Paint.Style.STROKE
+        strokeWidth = 2.0f * density
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val chevronPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = dragTint
+        style = Paint.Style.STROKE
+        strokeWidth = 2.2f * density
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val chevronPath = Path()
+    private val armingRect = RectF()
 
     private var dwellProgress = 0f
+    private var armingProgress = 0f
     private var reducedMotion = false
     private var isHoveringTarget = false
+    private var hoverScale = 1f
+    private var hoverScaleAnimator: ValueAnimator? = null
     private var pressScale = 1f
     private var pressAnimator: ValueAnimator? = null
     private var rippleAnimator: ValueAnimator? = null
     private var rippleProgress = 0f
     private var rippleAlpha = 0
 
+    private var swipeAnimator: ValueAnimator? = null
+    private var swipeProgress = 0f
+    private var swipeAlpha = 0
+    private var swipeAngleDeg = 0f
+
     fun notifyHover() {
         if (!isHoveringTarget) {
             isHoveringTarget = true
+            animateHoverScale(1.07f)
             invalidate()
         }
     }
@@ -132,8 +158,58 @@ class CursorDotView(
     fun resetHover() {
         if (isHoveringTarget) {
             isHoveringTarget = false
+            animateHoverScale(1.0f)
             invalidate()
         }
+    }
+
+    private fun animateHoverScale(target: Float) {
+        hoverScaleAnimator?.cancel()
+        if (reducedMotion) {
+            hoverScale = 1f
+            return
+        }
+        hoverScaleAnimator = ValueAnimator.ofFloat(hoverScale, target).apply {
+            duration = 120L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener {
+                hoverScale = it.animatedValue as Float
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    fun setArmingProgress(progress: Float) {
+        val clamped = progress.coerceIn(0f, 1f)
+        if (kotlin.math.abs(clamped - armingProgress) < 0.01f && clamped != 0f && clamped != 1f) return
+        if (clamped == armingProgress) return
+        armingProgress = clamped
+        invalidate()
+    }
+
+    fun flashSwipe(angleDeg: Float) {
+        if (reducedMotion) return
+        swipeAnimator?.cancel()
+        swipeAngleDeg = angleDeg
+        swipeProgress = 0f
+        swipeAlpha = 230
+        swipeAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 240L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener {
+                swipeProgress = it.animatedValue as Float
+                swipeAlpha = (230f * (1f - swipeProgress)).toInt()
+                invalidate()
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    swipeAlpha = 0
+                    swipeProgress = 0f
+                    invalidate()
+                }
+            })
+        }.also { it.start() }
     }
 
     fun notifyTap() = ripple()
@@ -188,8 +264,12 @@ class CursorDotView(
         if (reduced) {
             pressAnimator?.cancel()
             rippleAnimator?.cancel()
+            hoverScaleAnimator?.cancel()
+            swipeAnimator?.cancel()
             pressScale = 1f
+            hoverScale = 1f
             rippleAlpha = 0
+            swipeAlpha = 0
         }
         invalidate()
     }
@@ -328,7 +408,14 @@ class CursorDotView(
             }
         }
 
-        // 2. Dwell progress arc (centered on hotspot)
+        // 2. Arming progress arc (gold) while locking onto hand
+        if (armingProgress > 0f && !isArmed) {
+            val r = ARMING_RADIUS_DP * density
+            armingRect.set(anchor - r, anchor - r, anchor + r, anchor + r)
+            canvas.drawArc(armingRect, -90f, 360f * armingProgress, false, armingPaint)
+        }
+
+        // 2b. Dwell progress arc (centered on hotspot)
         if (dwellProgress > 0f) {
             val r = DWELL_RADIUS_DP * density
             dwellRect.set(anchor - r, anchor - r, anchor + r, anchor + r)
@@ -343,8 +430,9 @@ class CursorDotView(
             else -> Color.WHITE
         }
 
+        val combinedScale = pressScale * hoverScale
         canvas.save()
-        canvas.scale(pressScale, pressScale, anchor, anchor)
+        canvas.scale(combinedScale, combinedScale, anchor, anchor)
         canvas.translate(anchor, anchor)
         val rotation = glyphRotationDegrees()
         if (rotation != 0f) canvas.rotate(rotation, 0f, 0f)
@@ -357,7 +445,23 @@ class CursorDotView(
         canvas.drawPath(glyphPath, outlinePaint)
         canvas.restore()
 
-        // 4. Dual-ring shockwave click feedback centered on hotspot
+        // 4. Directional swipe chevron flash
+        if (swipeAlpha > 0) {
+            val travel = (SWIPE_START_DP + (SWIPE_END_DP - SWIPE_START_DP) * swipeProgress) * density
+            val arm = 4.5f * density
+            chevronPaint.alpha = swipeAlpha
+            canvas.save()
+            canvas.translate(anchor, anchor)
+            canvas.rotate(swipeAngleDeg)
+            chevronPath.reset()
+            chevronPath.moveTo(travel - arm, -arm)
+            chevronPath.lineTo(travel, 0f)
+            chevronPath.lineTo(travel - arm, arm)
+            canvas.drawPath(chevronPath, chevronPaint)
+            canvas.restore()
+        }
+
+        // 5. Dual-ring shockwave click feedback centered on hotspot
         if (rippleAlpha > 0) {
             val outerRadius = (RIPPLE_MIN_DP + (RIPPLE_MAX_DP - RIPPLE_MIN_DP) * rippleProgress) * density
             ripplePaint.color = dragTint
@@ -376,9 +480,16 @@ class CursorDotView(
         pressAnimator = null
         rippleAnimator?.cancel()
         rippleAnimator = null
+        hoverScaleAnimator?.cancel()
+        hoverScaleAnimator = null
+        swipeAnimator?.cancel()
+        swipeAnimator = null
         pressScale = 1f
+        hoverScale = 1f
         rippleAlpha = 0
         rippleProgress = 0f
+        swipeAlpha = 0
+        swipeProgress = 0f
         super.onDetachedFromWindow()
     }
 
@@ -387,9 +498,12 @@ class CursorDotView(
         private const val SHADOW_OFFSET_DP = 0.85f
         private const val HUD_BASE_RADIUS_DP = 13.5f
         private const val HUD_RING_STROKE_DP = 1.5f
+        private const val ARMING_RADIUS_DP = 15.0f
         private const val DWELL_RADIUS_DP = 16.5f
         private const val DWELL_STROKE_DP = 2.2f
         private const val RIPPLE_MIN_DP = 6f
         private const val RIPPLE_MAX_DP = 16f
+        private const val SWIPE_START_DP = 8f
+        private const val SWIPE_END_DP = 24f
     }
 }

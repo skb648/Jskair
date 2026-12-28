@@ -718,7 +718,7 @@ class GestureEngine(
                     armedSinceMs = timestampMs
                     emitSemanticEvent(GestureEvent.Armed(timestampMs))
                 }
-                emitSemanticEvent(GestureEvent.Swipe(swipeResult.direction, timestampMs))
+                emitSemanticEvent(GestureEvent.Swipe(swipeResult.direction, timestampMs, swipeResult.peakVelocity))
                 onSwipeDecision?.invoke(
                     true, swipeResult.direction, swipeResult.confidence, null,
                     swipeResult.displacementX, swipeResult.displacementY, timestampMs,

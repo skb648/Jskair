@@ -1517,7 +1517,12 @@ class GestureControlAccessibilityService : AccessibilityService() {
                     }
                 }
             }
-            is GestureEvent.Swipe,
+            is GestureEvent.Swipe -> {
+                freezeCursorBriefly(CURSOR_FREEZE_MS_GESTURE)
+                cursorX = cursorState?.x ?: 0f
+                cursorY = cursorState?.y ?: 0f
+                serviceScope.launch(Dispatchers.Main) { cursorOverlay?.flashSwipe(event.direction) }
+            }
             is GestureEvent.PoseTriggered,
             is GestureEvent.CustomGestureTriggered,
             is GestureEvent.PalmHome -> {

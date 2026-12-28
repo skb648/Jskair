@@ -224,14 +224,31 @@ class ActionDispatcher @Inject constructor(
             dy: Float,
             screenWidth: Int,
             screenHeight: Int,
+            distanceScale: Float = 1f,
         ): FloatArray {
             val w = screenWidth.toFloat().coerceAtLeast(1f)
             val h = screenHeight.toFloat().coerceAtLeast(1f)
+            val scale = if (distanceScale.isFinite()) distanceScale.coerceIn(0.65f, 1.55f) else 1f
             val startX = x.coerceIn(w * SCROLL_START_MIN_X, w * (1f - SCROLL_START_MIN_X))
             val startY = y.coerceIn(h * SCROLL_START_MIN_Y, h * SCROLL_START_MAX_Y)
-            val endX = (startX + dx * w * 0.40f).coerceIn(w * 0.08f, w * 0.92f)
-            val endY = (startY + dy * h * 0.42f).coerceIn(h * 0.12f, h * 0.85f)
+            val endX = (startX + dx * w * 0.40f * scale).coerceIn(w * 0.06f, w * 0.94f)
+            val endY = (startY + dy * h * 0.42f * scale).coerceIn(h * 0.10f, h * 0.88f)
             return floatArrayOf(startX, startY, endX, endY)
+        }
+
+        /**
+         * Maps swipe peak velocity (palm-widths/sec) to (distanceScale, durationMs) so
+         * gentle flicks nudge smoothly and fast flicks carry brisk momentum.
+         * Returns (1.0f, SCROLL_DURATION_MS) when velocity is absent/invalid.
+         */
+        internal fun computeScrollPhysics(peakVelocity: Float): Pair<Float, Long> {
+            if (!peakVelocity.isFinite() || peakVelocity <= 0f) {
+                return 1f to SCROLL_DURATION_MS
+            }
+            val t = ((peakVelocity - 1.5f) / 5.0f).coerceIn(0f, 1f)
+            val distanceScale = 0.82f + t * 0.63f // 0.82x gentle .. 1.45x fast flick
+            val durationMs = (215f - t * 90f).toLong().coerceIn(120L, 240L) // 215ms .. 125ms
+            return distanceScale to durationMs
         }
 
         /** Moves a touch-down point out of the system Back/Home/notification gesture zones. */
@@ -549,8 +566,17 @@ class ActionDispatcher @Inject constructor(
             else -> currentPose
         }
 
+        val swipeVelocity = if (event is GestureEvent.Swipe) event.velocity else 0f
         if (!actionAllowed(action)) return false
-        return executeAction(action, cursorX, cursorY, screenWidth, screenHeight, fromGaze)
+        return executeAction(
+            action = action,
+            cursorX = cursorX,
+            cursorY = cursorY,
+            screenWidth = screenWidth,
+            screenHeight = screenHeight,
+            fromGaze = fromGaze,
+            scrollVelocity = swipeVelocity,
+        )
     }
 
     private fun mapCursorX(cursorX: Float, screenWidth: Int, fromGaze: Boolean): Float =
@@ -575,6 +601,7 @@ class ActionDispatcher @Inject constructor(
         fromGaze: Boolean = false,
         overridePixelX: Float? = null,
         overridePixelY: Float? = null,
+        scrollVelocity: Float = 0f,
     ): Boolean {
         // Defensive second check closes the race where a setup-flow suppression
         // starts between dispatch()'s policy check and execution of the Android
@@ -586,10 +613,10 @@ class ActionDispatcher @Inject constructor(
 
         return when (action) {
             GestureAction.NONE -> false
-            GestureAction.SCROLL_UP -> dispatchScroll(service, targetPixelX, targetPixelY, 0f, -1f, screenWidth, screenHeight)
-            GestureAction.SCROLL_DOWN -> dispatchScroll(service, targetPixelX, targetPixelY, 0f, 1f, screenWidth, screenHeight)
-            GestureAction.SCROLL_LEFT -> dispatchScroll(service, targetPixelX, targetPixelY, -1f, 0f, screenWidth, screenHeight)
-            GestureAction.SCROLL_RIGHT -> dispatchScroll(service, targetPixelX, targetPixelY, 1f, 0f, screenWidth, screenHeight)
+            GestureAction.SCROLL_UP -> dispatchScroll(service, targetPixelX, targetPixelY, 0f, -1f, screenWidth, screenHeight, scrollVelocity)
+            GestureAction.SCROLL_DOWN -> dispatchScroll(service, targetPixelX, targetPixelY, 0f, 1f, screenWidth, screenHeight, scrollVelocity)
+            GestureAction.SCROLL_LEFT -> dispatchScroll(service, targetPixelX, targetPixelY, -1f, 0f, screenWidth, screenHeight, scrollVelocity)
+            GestureAction.SCROLL_RIGHT -> dispatchScroll(service, targetPixelX, targetPixelY, 1f, 0f, screenWidth, screenHeight, scrollVelocity)
             GestureAction.BACK -> performGlobalAction(service, AccessibilityService.GLOBAL_ACTION_BACK, GestureAction.BACK)
             GestureAction.HOME -> performGlobalAction(service, AccessibilityService.GLOBAL_ACTION_HOME, GestureAction.HOME)
             GestureAction.RECENTS -> performGlobalAction(service, AccessibilityService.GLOBAL_ACTION_RECENTS, GestureAction.RECENTS)
@@ -734,12 +761,22 @@ class ActionDispatcher @Inject constructor(
         ).build(), GestureAction.LONG_PRESS)
     }
 
-    private fun dispatchScroll(service: AccessibilityService, x: Float, y: Float, dx: Float, dy: Float, screenWidth: Int, screenHeight: Int): Boolean {
+    private fun dispatchScroll(
+        service: AccessibilityService,
+        x: Float,
+        y: Float,
+        dx: Float,
+        dy: Float,
+        screenWidth: Int,
+        screenHeight: Int,
+        peakVelocity: Float = 0f,
+    ): Boolean {
         if (!x.isFinite() || !y.isFinite() || screenWidth <= 0 || screenHeight <= 0) return false
         val mult = if (invertScrollDirection) -1f else 1f
         val effectiveDx = dx * mult
         val effectiveDy = dy * mult
-        val p = safeScrollPath(x, y, effectiveDx, effectiveDy, screenWidth, screenHeight)
+        val (distanceScale, durationMs) = computeScrollPhysics(peakVelocity)
+        val p = safeScrollPath(x, y, effectiveDx, effectiveDy, screenWidth, screenHeight, distanceScale)
         val path = Path().apply {
             moveTo(p[0], p[1])
             lineTo(p[2], p[3])
@@ -753,7 +790,7 @@ class ActionDispatcher @Inject constructor(
         return submitGesture(
             service,
             GestureDescription.Builder().addStroke(
-                GestureDescription.StrokeDescription(path, 0, SCROLL_DURATION_MS)
+                GestureDescription.StrokeDescription(path, 0, durationMs)
             ).build(),
             logicalAction,
         )
