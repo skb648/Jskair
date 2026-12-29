@@ -197,6 +197,9 @@ class CursorOverlay(
             renderedScreenY = currentScreenY
             applyTranslation(renderedScreenX, renderedScreenY)
         } else if (reducedMotion || directVsyncSnap) {
+            stopVsyncLoop()
+            velocityX = 0f
+            velocityY = 0f
             renderedScreenX = currentScreenX
             renderedScreenY = currentScreenY
             applyTranslation(renderedScreenX, renderedScreenY)
@@ -243,6 +246,8 @@ class CursorOverlay(
 
     fun hide() {
         stopVsyncLoop()
+        velocityX = 0f
+        velocityY = 0f
         if (visibilityMachine.onHideRequest() == CursorVisibilityAction.START_FADE_OUT) {
             animateAlpha(0f, hideDelayMs) {
                 if (visibilityMachine.onFadeOutCompleted() == CursorVisibilityAction.MAKE_INVISIBLE) {
@@ -307,6 +312,8 @@ class CursorOverlay(
         isAdded = false
         isVisible = false
         hasInitialized = false
+        velocityX = 0f
+        velocityY = 0f
     }
 
     // ========== Private implementation ==========
@@ -411,8 +418,8 @@ class CursorOverlay(
     companion object {
         private const val SETTLE_EPSILON_PX = 0.25f
         private const val SETTLE_VELOCITY_PX_S = 12f
-        // Natural angular frequency (rad/s) for critically-damped glide (~35ms to 95%, zero overshoot).
-        private const val SPRING_OMEGA = 68f
+        // Natural angular frequency (rad/s) for critically-damped glide (~50ms to 95%, zero overshoot).
+        private const val SPRING_OMEGA = 95f
 
         internal fun stepCriticallyDampedSpring(
             current: Float,

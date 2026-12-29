@@ -60,8 +60,10 @@ class StatusOverlay(
     private var hasNormalizedPos: Boolean = runCatching { prefs.contains(KEY_POS_X_FRAC) && prefs.contains(KEY_POS_Y_FRAC) }.getOrDefault(false)
     private var posXFrac: Float = runCatching { prefs.getFloat(KEY_POS_X_FRAC, 0f) }.getOrDefault(0f)
     private var posYFrac: Float = runCatching { prefs.getFloat(KEY_POS_Y_FRAC, 0f) }.getOrDefault(0f)
+    private var anchoredRightEdge: Boolean = runCatching { prefs.getBoolean(KEY_ANCHORED_RIGHT, false) }.getOrDefault(false)
     private var longPressRunnable: Runnable? = null
     private var longPressFired = false
+    private var isPaused = false
 
     fun setReducedMotion(reduced: Boolean) {
         reducedMotion = reduced
@@ -132,6 +134,17 @@ class StatusOverlay(
     fun updateState(state: GestureEngineState) {
         if (currentState == state && isAdded) return
         currentState = state
+        if (!isAdded) addView()
+        if (!isAdded) return
+        updateAppearance()
+    }
+
+    /**
+     * Reflects CameraService pause state so users see PAUSED instead of STANDBY.
+     */
+    fun updatePaused(paused: Boolean) {
+        if (isPaused == paused && isAdded) return
+        isPaused = paused
         if (!isAdded) addView()
         if (!isAdded) return
         updateAppearance()
@@ -214,7 +227,8 @@ class StatusOverlay(
             orientation = LinearLayout.VERTICAL
             gravity = android.view.Gravity.CENTER
             layoutDirection = View.LAYOUT_DIRECTION_LTR
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            minimumHeight = dpToPx(40)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -222,13 +236,15 @@ class StatusOverlay(
         }
 
         labelView = TextView(context).apply {
-            text = "○ STANDBY"
+            text = context.getString(R.string.status_pill_standby)
             textSize = 10.5f
             typeface = android.graphics.Typeface.MONOSPACE
             setTextColor(android.graphics.Color.WHITE)
+            minimumHeight = dpToPx(32)
+            gravity = Gravity.CENTER
             setPadding(
-                dpToPx(11), dpToPx(5),
-                dpToPx(11), dpToPx(5),
+                dpToPx(12), dpToPx(6),
+                dpToPx(12), dpToPx(6),
             )
         }
         container.addView(labelView)
@@ -277,6 +293,7 @@ class StatusOverlay(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT,
         ).apply {
@@ -286,7 +303,11 @@ class StatusOverlay(
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             }
             if (hasNormalizedPos) {
-                posX = (posXFrac * screenWidth).toInt().coerceIn(0, screenWidth.coerceAtLeast(1))
+                posX = if (anchoredRightEdge) {
+                    (screenWidth - dpToPx(EDGE_SNAP_MARGIN_DP) - dpToPx(96)).coerceAtLeast(0)
+                } else {
+                    (posXFrac * screenWidth).toInt().coerceIn(0, screenWidth.coerceAtLeast(1))
+                }
                 posY = (posYFrac * screenHeight).toInt().coerceIn(0, screenHeight.coerceAtLeast(1))
             }
             x = posX
@@ -300,21 +321,43 @@ class StatusOverlay(
         return uiMode != android.content.res.Configuration.UI_MODE_NIGHT_NO
     }
 
+    private fun localizedPoseLabel(pose: Pose): String {
+        val resId = when (pose) {
+            Pose.OPEN_PALM -> R.string.pose_open_palm
+            Pose.FIST -> R.string.pose_fist
+            Pose.PINCH -> R.string.pose_pinch
+            Pose.POINTING -> R.string.pose_pointing
+            Pose.VICTORY -> R.string.pose_victory
+            Pose.THUMB_UP -> R.string.pose_thumb_up
+            Pose.THUMB_DOWN -> R.string.pose_thumb_down
+            Pose.THREE_FINGERS -> R.string.pose_three_fingers
+            Pose.FOUR_FINGERS -> R.string.pose_four_fingers
+            Pose.NONE -> return ""
+        }
+        return context.getString(resId)
+    }
+
     private fun updateAppearance() {
         val label = labelView ?: return
 
-        val poseSuffix = if (currentPose != Pose.NONE && currentState != GestureEngineState.DISARMED) {
-            " · ${currentPose.name.replace('_', ' ')}"
+        val poseSuffix = if (!isPaused && currentPose != Pose.NONE && currentState != GestureEngineState.DISARMED) {
+            " · ${localizedPoseLabel(currentPose)}"
         } else {
             ""
         }
 
         val dark = isDarkMode()
-        val (statusText, strokeColor, textColor) = when (currentState) {
-            GestureEngineState.ARMED,
-            GestureEngineState.EXECUTING,
-            GestureEngineState.COOLDOWN,
-            -> {
+        val (statusText, strokeColor, textColor) = when {
+            isPaused -> {
+                Triple(
+                    context.getString(R.string.status_pill_paused),
+                    android.graphics.Color.parseColor("#F59E0B"),
+                    if (dark) android.graphics.Color.parseColor("#FDE68A") else android.graphics.Color.parseColor("#92400E"),
+                )
+            }
+            currentState == GestureEngineState.ARMED ||
+                currentState == GestureEngineState.EXECUTING ||
+                currentState == GestureEngineState.COOLDOWN -> {
                 val activeAccent = if (currentPose != Pose.NONE) "#00E5FF" else "#22C55E"
                 Triple(
                     "${context.getString(R.string.status_pill_armed)}$poseSuffix",
@@ -322,14 +365,14 @@ class StatusOverlay(
                     if (dark) android.graphics.Color.parseColor("#F8FAFC") else android.graphics.Color.parseColor("#0F172A"),
                 )
             }
-            GestureEngineState.ARMING -> {
+            currentState == GestureEngineState.ARMING -> {
                 Triple(
                     "${context.getString(R.string.status_pill_arming)}$poseSuffix",
                     android.graphics.Color.parseColor("#F59E0B"),
                     if (dark) android.graphics.Color.parseColor("#FDE68A") else android.graphics.Color.parseColor("#92400E"),
                 )
             }
-            GestureEngineState.DISARMED -> {
+            else -> {
                 Triple(
                     context.getString(R.string.status_pill_standby),
                     if (dark) android.graphics.Color.parseColor("#475569") else android.graphics.Color.parseColor("#94A3B8"),
@@ -340,12 +383,24 @@ class StatusOverlay(
 
         label.text = statusText
         label.setTextColor(textColor)
+        statusView?.contentDescription = statusText
 
         val bgColor = if (dark) 0xE60B1324.toInt() else 0xF0F8FAFC.toInt()
         cachedDrawable.setColor(bgColor)
         cachedDrawable.setStroke((1.5f * context.resources.displayMetrics.density).toInt().coerceAtLeast(1), strokeColor)
         cachedDrawable.cornerRadius = dpToPx(14).toFloat()
         label.background = cachedDrawable
+
+        hintView?.let { hint ->
+            hint.setTextColor(if (dark) android.graphics.Color.parseColor("#E2E8F0") else android.graphics.Color.parseColor("#1E293B"))
+            (hint.background as? android.graphics.drawable.GradientDrawable)?.apply {
+                setColor(if (dark) 0xE6090E1A.toInt() else 0xF2FFFFFF.toInt())
+                setStroke(
+                    dpToPx(1).coerceAtLeast(1),
+                    if (dark) android.graphics.Color.parseColor("#3300E5FF") else android.graphics.Color.parseColor("#440284C7"),
+                )
+            }
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -353,7 +408,7 @@ class StatusOverlay(
         val view = statusView ?: return false
         val params = view.layoutParams as? WindowManager.LayoutParams ?: return false
 
-        when (event.action) {
+        when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 snapAnimator?.cancel()
                 snapAnimator = null
@@ -406,9 +461,11 @@ class StatusOverlay(
                     val maxX = (sw - viewWidth).coerceAtLeast(0)
                     val margin = dpToPx(EDGE_SNAP_MARGIN_DP).coerceAtMost(maxX)
                     val centerX = params.x + viewWidth / 2
-                    val targetX = if (centerX < sw / 2) margin else (maxX - margin).coerceAtLeast(margin)
+                    val snapRight = centerX >= sw / 2
+                    val targetX = if (snapRight) (maxX - margin).coerceAtLeast(margin) else margin
+                    anchoredRightEdge = snapRight
                     posY = params.y
-                    if (reducedMotion || event.action == MotionEvent.ACTION_CANCEL) {
+                    if (reducedMotion || event.actionMasked == MotionEvent.ACTION_CANCEL) {
                         params.x = targetX
                         posX = targetX
                         try {
@@ -418,7 +475,7 @@ class StatusOverlay(
                     } else {
                         snapToEdge(view, params, params.x, targetX)
                     }
-                } else if (event.action == MotionEvent.ACTION_UP && !longPressFired) {
+                } else if (event.actionMasked == MotionEvent.ACTION_UP && !longPressFired) {
                     onTap?.invoke()
                 }
                 isDragging = false
@@ -431,6 +488,7 @@ class StatusOverlay(
 
     private fun snapToEdge(view: View, params: WindowManager.LayoutParams, fromX: Int, toX: Int) {
         snapAnimator?.cancel()
+        var canceled = false
         snapAnimator = android.animation.ValueAnimator.ofInt(fromX, toX).apply {
             duration = 180L
             interpolator = android.view.animation.DecelerateInterpolator()
@@ -443,9 +501,14 @@ class StatusOverlay(
                 } catch (_: Exception) { }
             }
             addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationCancel(animation: android.animation.Animator) {
+                    canceled = true
+                }
                 override fun onAnimationEnd(animation: android.animation.Animator) {
-                    posX = toX
-                    persistPosition()
+                    if (!canceled && isAdded && statusView === view) {
+                        posX = toX
+                        persistPosition()
+                    }
                 }
             })
         }.also { it.start() }
@@ -462,12 +525,13 @@ class StatusOverlay(
             .putInt(KEY_POS_Y, posY)
             .putFloat(KEY_POS_X_FRAC, posXFrac)
             .putFloat(KEY_POS_Y_FRAC, posYFrac)
+            .putBoolean(KEY_ANCHORED_RIGHT, anchoredRightEdge)
             .apply()
     }
 
     /**
      * Repositions the overlay after a configuration change (e.g. rotation or multi-window resize).
-     * Uses normalized fractions so the pill stays anchored to the same relative edge/corner.
+     * Uses normalized fractions + edge anchor so the pill stays pinned to the same screen edge.
      */
     fun reposition() {
         val view = statusView ?: return
@@ -476,9 +540,15 @@ class StatusOverlay(
         val viewHeight = view.height
         val sw = screenWidth
         val sh = screenHeight
-        val targetX = if (hasNormalizedPos) (posXFrac * sw).toInt() else posX
+        val maxX = (sw - viewWidth).coerceAtLeast(0)
+        val margin = dpToPx(EDGE_SNAP_MARGIN_DP).coerceAtMost(maxX)
+        val targetX = when {
+            hasNormalizedPos && anchoredRightEdge -> (maxX - margin).coerceAtLeast(margin)
+            hasNormalizedPos -> margin
+            else -> posX
+        }
         val targetY = if (hasNormalizedPos) (posYFrac * sh).toInt() else posY
-        params.x = targetX.coerceIn(0, (sw - viewWidth).coerceAtLeast(0))
+        params.x = targetX.coerceIn(0, maxX)
         params.y = targetY.coerceIn(0, (sh - viewHeight).coerceAtLeast(0))
         posX = params.x
         posY = params.y
@@ -492,6 +562,7 @@ class StatusOverlay(
      * Resets the overlay position to the default location.
      */
     fun resetToDefaultPosition() {
+        anchoredRightEdge = false
         posX = defaultPosX()
         posY = defaultPosY()
         val params = statusView?.layoutParams as? WindowManager.LayoutParams
@@ -517,6 +588,7 @@ class StatusOverlay(
         private const val KEY_POS_Y = "overlay_pos_y"
         private const val KEY_POS_X_FRAC = "overlay_pos_x_frac"
         private const val KEY_POS_Y_FRAC = "overlay_pos_y_frac"
+        private const val KEY_ANCHORED_RIGHT = "overlay_anchored_right"
         private const val EDGE_SNAP_MARGIN_DP = 10
         // Top-left, just under the status bar: out of the way of the thumb and of
         // the navigation gestures on both phones and tablets.

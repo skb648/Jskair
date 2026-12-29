@@ -63,7 +63,10 @@ class CursorDotView(
     var pinchProximity: Float = 0f
         set(value) {
             val clamped = value.coerceIn(0f, 1f)
-            if (kotlin.math.abs(field - clamped) >= 0.015f || (clamped == 0f && field != 0f)) {
+            if (kotlin.math.abs(field - clamped) >= 0.015f ||
+                (clamped == 0f && field != 0f) ||
+                (clamped == 1f && field != 1f)
+            ) {
                 field = clamped
                 invalidate()
             }
@@ -386,7 +389,7 @@ class CursorDotView(
 
             // Subtle core halo when hovering a clickable element or pinching
             if (isHoveringTarget || icon == CursorIcon.HAND || pinchProximity > 0.2f) {
-                hudGlowPaint.color = if (pinchProximity > 0.75f) pinchReadyTint else hoverLockTint
+                hudGlowPaint.color = if (pinchProximity >= 0.80f) pinchReadyTint else hoverLockTint
                 hudGlowPaint.alpha = (28 + (52 * pinchProximity).toInt()).coerceIn(20, 85)
                 canvas.drawCircle(anchor, anchor, contractedRadius * 0.85f, hudGlowPaint)
             }
@@ -394,14 +397,14 @@ class CursorDotView(
             // Segmented Iron Man arc-reactor brackets
             hudRingPaint.color = when {
                 isDragging -> dragTint
-                pinchProximity > 0.8f -> pinchReadyTint
+                pinchProximity >= 0.80f -> pinchReadyTint
                 else -> hoverLockTint
             }
             val baseAlpha = if (isHoveringTarget || icon == CursorIcon.HAND || pinchProximity > 0.1f) 210 else 115
             hudRingPaint.alpha = baseAlpha
 
             val sweepAngle = 52f + 34f * pinchProximity
-            val rotOffset = pinchProximity * 45f
+            val rotOffset = if (reducedMotion) 0f else pinchProximity * 45f
             for (q in 0 until 4) {
                 val startAngle = q * 90f + (45f - sweepAngle * 0.5f) + rotOffset
                 canvas.drawArc(hudRect, startAngle, sweepAngle, false, hudRingPaint)
@@ -426,7 +429,7 @@ class CursorDotView(
         buildGlyph()
         fillPaint.color = when {
             isDragging -> dragTint
-            pinchProximity > 0.85f -> pinchReadyTint
+            pinchProximity >= 0.80f -> pinchReadyTint
             else -> Color.WHITE
         }
 

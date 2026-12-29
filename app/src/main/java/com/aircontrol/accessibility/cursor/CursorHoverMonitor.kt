@@ -100,8 +100,9 @@ class CursorHoverMonitor(
                     val pending = pendingLatest
                     if (pending != null) {
                         pendingLatest = null
-                        if (policy.shouldResolve(pending.x, pending.y, pending.nowMs)) {
-                            // A newer position matters more: DISCARD this result
+                        val movedPx = kotlin.math.hypot(pending.x - request.x, pending.y - request.y)
+                        if (movedPx >= 2f) {
+                            // A newer resting position matters more: DISCARD this result
                             // and resolve the newest one instead.
                             inFlight = pending
                             next = pending

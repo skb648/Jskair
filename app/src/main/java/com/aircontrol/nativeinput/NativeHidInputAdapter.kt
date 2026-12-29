@@ -62,12 +62,14 @@ class NativeHidInputAdapter(
 
         val dxN = palmX - prevX
         val dyN = palmY - prevY
-        prevX = palmX
-        prevY = palmY
 
         // Dead zone: suppress tracker jitter while the hand is essentially
-        // still, so the receiver's cursor does not creep.
+        // still, so the receiver's cursor does not creep — without discarding
+        // slow intentional accumulation toward the threshold.
         if (abs(dxN) < DEAD_ZONE && abs(dyN) < DEAD_ZONE) return
+
+        prevX = palmX
+        prevY = palmY
 
         residualX += dxN * GAIN
         residualY += dyN * GAIN

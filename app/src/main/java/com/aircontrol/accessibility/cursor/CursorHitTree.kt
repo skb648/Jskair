@@ -144,7 +144,16 @@ internal object BoundedCursorTreeWalk {
                     visits[0]++
                     if (visits[0] > MAX_VISITS) return Walk.Exhausted
                     when (val deeper = descend(child, px, py, depth + 1, visits)) {
-                        is Walk.Hit -> return deeper
+                        is Walk.Hit -> {
+                            val deepSnap = deeper.snapshot
+                            if (deepSnap.isEnabled && CursorContextResolver.resolve(deepSnap) == CursorIcon.ARROW) {
+                                val selfSnap = node.snapshot()
+                                if (selfSnap.isEnabled && (selfSnap.isClickable || selfSnap.hasClickAction)) {
+                                    return Walk.Hit(selfSnap)
+                                }
+                            }
+                            return deeper
+                        }
                         Walk.Exhausted -> return Walk.Exhausted
                         Walk.Miss -> Unit // try the next sibling
                     }

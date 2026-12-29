@@ -75,6 +75,9 @@ class GestureControlAccessibilityService : AccessibilityService() {
     @Volatile private var cameraDeferralLogged: Boolean = false
     private var cameraWatchdogJob: Job? = null
     private var cameraRetryJob: Job? = null
+    private var pipelineRestartJob: Job? = null
+    private var injectionRetryJob: Job? = null
+    @Volatile private var lastGazeActionable: Boolean = false
 
     // Perf audit P1/P11: rate-limited watchdog logging — emit when the
     // decision changes, or at most once per repeat window while it is steady.
@@ -501,7 +504,8 @@ class GestureControlAccessibilityService : AccessibilityService() {
                 .onFailure { StageLog.failure(StageLog.Stage.PIPELINE_INIT, COMPONENT, "stopTrackingPipeline after failure", it) }
             // Bring the pipeline back shortly: a transient failure while installing
             // collectors must not leave the service "on" in Settings yet inert.
-            serviceScope.launchGuarded("pipeline restart after init failure") {
+            pipelineRestartJob?.cancel()
+            pipelineRestartJob = serviceScope.launchGuarded("pipeline restart after init failure") {
                 delay(2_000L)
                 startTrackingPipeline()
                 registerScreenStateReceiver()
@@ -535,9 +539,12 @@ class GestureControlAccessibilityService : AccessibilityService() {
             return
         }
         injectionRetryCount++
-        serviceScope.launchGuarded("a11y injection retry") {
+        injectionRetryJob?.cancel()
+        injectionRetryJob = serviceScope.launchGuarded("a11y injection retry") {
             delay(INJECTION_RETRY_MS * injectionRetryCount)
-            if (!isInitializedOk) onServiceConnected()
+            withContext(Dispatchers.Main) {
+                if (!isInitializedOk) onServiceConnected()
+            }
         }
     }
 
@@ -610,6 +617,11 @@ class GestureControlAccessibilityService : AccessibilityService() {
         cameraWatchdogJob = null
         cameraRetryJob?.cancel()
         cameraRetryJob = null
+        pipelineRestartJob?.cancel()
+        pipelineRestartJob = null
+        injectionRetryJob?.cancel()
+        injectionRetryJob = null
+        lastGazeActionable = false
         cursorFreezeJob?.cancel()
         cursorFreezeJob = null
         isCursorFrozen = false
@@ -826,6 +838,8 @@ class GestureControlAccessibilityService : AccessibilityService() {
                                         if (launch != null) startActivity(launch)
                                     }
                                 }
+                                updatePaused(CameraService.isPaused.value)
+                                updateState(gestureDetector?.engineState?.value ?: GestureEngineState.DISARMED)
                             }
                         } else if (!prefs.statusPillEnabled && statusOverlay != null) {
                             statusOverlay?.remove()
@@ -1067,9 +1081,11 @@ class GestureControlAccessibilityService : AccessibilityService() {
                                 }
                             }
                             GestureEngineState.ARMING -> {
-                                // Cursor stays hidden while arming, but the ring is
-                                // primed so it appears already armed (no flicker).
-                                cursorOverlay?.setArmed(true)
+                                // Show the reticle while arming so the golden progress arc renders smoothly.
+                                if (currentPreferences.cursorEnabled) {
+                                    cursorOverlay?.setArmed(false)
+                                    cursorOverlay?.show()
+                                }
                             }
                         }
                     }
@@ -1097,6 +1113,26 @@ class GestureControlAccessibilityService : AccessibilityService() {
             gestureDetector?.pinchProximity?.collectGuarded("pinch proximity") { proximity ->
                 withContext(Dispatchers.Main) {
                     cursorOverlay?.setPinchProximity(proximity)
+                }
+            }
+        })
+
+        // Live arming progress → golden arming arc around cursor reticle.
+        pipelineJobs.add(serviceScope.launchGuarded("arming progress", restart = true) {
+            gestureDetector?.armingProgress?.collectGuarded("arming progress") { progress ->
+                withContext(Dispatchers.Main) {
+                    cursorOverlay?.setArmingProgress(progress)
+                }
+            }
+        })
+
+        // CameraService pause state → PAUSED status pill readout.
+        pipelineJobs.add(serviceScope.launchGuarded("camera paused", restart = true) {
+            CameraService.isPaused.collectGuarded("camera paused") { paused ->
+                withContext(Dispatchers.Main) {
+                    if (currentPreferences.statusPillEnabled) {
+                        statusOverlay?.updatePaused(paused)
+                    }
                 }
             }
         })
@@ -1189,13 +1225,17 @@ class GestureControlAccessibilityService : AccessibilityService() {
                     // blind tap from landing in the wrong place.
                     val gazeActionable = gaze.isActionable
                     if (currentPreferences.blinkClickEnabled) {
+                        val wasClosedBefore = blinkDetector.isClosed()
                         // Fix A7: measure blink duration on the monotonic sample clock.
                         val blinkResult = blinkDetector.update(gaze.ear, sampleTimeMs)
-                        if (blinkResult == com.aircontrol.tracking.BlinkResult.CLICK && !gazeActionable) {
+                        if (!wasClosedBefore && !blinkDetector.isClosed()) {
+                            lastGazeActionable = gazeActionable
+                        }
+                        if (blinkResult == com.aircontrol.tracking.BlinkResult.CLICK && !gazeActionable && !lastGazeActionable) {
                             // A completed blink at an untrusted position must not
                             // fire. Consume it (the detector already has) and say so
                             // in the pill, rather than clicking something arbitrary.
-                            Timber.d("Blink click suppressed: gaze not actionable this frame")
+                            Timber.d("Blink click suppressed: gaze not actionable before or after blink")
                             recordBlockReason(BlockReason.EYE_NOT_STABLE)
                             resetDwellState()
                             return@gaze
@@ -1232,10 +1272,8 @@ class GestureControlAccessibilityService : AccessibilityService() {
                             resetDwellState()
                             return@gaze
                         } else if (blinkResult == com.aircontrol.tracking.BlinkResult.TOO_SHORT) {
-                            // Fix (verified E2): surface why the blink did not click.
-                            recordBlockReason(BlockReason.BLINK_TOO_SHORT)
-                            resetDwellState()
-                            return@gaze
+                            // Natural reflexive blinks are short; keep dwell progress intact and avoid pill spam.
+                            Timber.d("Natural short blink ignored without resetting dwell")
                         } else if (blinkResult == com.aircontrol.tracking.BlinkResult.TOO_LONG) {
                             recordBlockReason(BlockReason.BLINK_TOO_LONG)
                             resetDwellState()
@@ -2178,7 +2216,7 @@ class GestureControlAccessibilityService : AccessibilityService() {
                 dwellMovingTravel = 0f
             }
         }
-        if (needsContentStamp) {
+        if (needsContentStamp && currentPreferences.dwellEnabled) {
             val stamp = contentStampAt(x, y, isGaze)
             synchronized(dwellStateLock) {
                 dwellContentStamp = stamp
@@ -2266,7 +2304,6 @@ class GestureControlAccessibilityService : AccessibilityService() {
         }
 
         if (fireNow) {
-            performDwellHaptic(isClick = true)
             actionDispatcher?.dispatchDwellTap(x, y, screenWidth, screenHeight, fromGaze = isGaze)
             postDwellProgress(0f)
         } else if (progressToShow != null) {
