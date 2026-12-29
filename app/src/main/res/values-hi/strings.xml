@@ -201,6 +201,7 @@
     <string name="gaze_calibration_hold_still">नज़र एकत्र की जा रही है… आँखें बिंदु पर स्थिर रखें</string>
     <string name="gaze_calibration_retry">दोबारा कोशिश करें</string>
     <string name="gaze_calibration_restart">कैलिब्रेशन फिर से शुरू करें</string>
+    <string name="gaze_calibration_clear">सहेजा गया कैलिब्रेशन हटाएँ</string>
     <string name="gaze_calibration_need_eye_tracking">आई ट्रैकिंग चालू नहीं है। सेटिंग्स में \"आई इज़ माउस\" चालू करें, फिर कैलिब्रेशन चलाएँ।</string>
     <string name="gaze_calibration_go_back">वापस जाएँ</string>
     <string name="gaze_calibration_calibrated">कैलिब्रेटेड ✓ — दोबारा चलाने के लिए टैप करें</string>

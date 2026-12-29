@@ -14,6 +14,7 @@ import com.aircontrol.tracking.GazeCalibrationFeatureSchema
 import com.aircontrol.tracking.PersonalizedGazeCalibrationFitter
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -23,6 +24,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
 import javax.inject.Inject
@@ -301,14 +303,17 @@ class GazeCalibrationViewModel @Inject constructor(
         }
 
         // ---- 1) Personalized (head-pose aware) model ----
-        val fit = PersonalizedGazeCalibrationFitter.fit(
-            rawSamples = featureSamples.toList(),
-            regularization = 1e-2,
-            transformSignature = GazeCalibrationFeatureSchema.TRANSFORM_SIGNATURE,
-            screenWidthPx = metrics.widthPixels,
-            screenHeightPx = metrics.heightPixels,
-            createdAtMs = System.currentTimeMillis(),
-        )
+        val samplesSnapshot = featureSamples.toList()
+        val fit = withContext(Dispatchers.Default) {
+            PersonalizedGazeCalibrationFitter.fit(
+                rawSamples = samplesSnapshot,
+                regularization = 1e-2,
+                transformSignature = GazeCalibrationFeatureSchema.TRANSFORM_SIGNATURE,
+                screenWidthPx = metrics.widthPixels,
+                screenHeightPx = metrics.heightPixels,
+                createdAtMs = System.currentTimeMillis(),
+            )
+        }
         if (fit.isSuccess && fit.model != null) {
             settingsRepository.updatePersonalizedGazeCalibration(fit.model.toSerialized())
             anySaved = true
@@ -452,6 +457,16 @@ class GazeCalibrationViewModel @Inject constructor(
         savedP95 = null
         _uiState.value = GazeCalibrationState(totalPoints = CalibrationTargets.ALL.size)
         checkPrerequisites()
+    }
+
+    /** Removes both personalized and affine gaze calibrations and restarts from scratch. */
+    fun clearCalibration() {
+        viewModelScope.launch {
+            settingsRepository.updatePersonalizedGazeCalibration("")
+            settingsRepository.updateGazeCalibration("")
+            savedP95 = null
+            restartCalibration()
+        }
     }
 
     companion object {

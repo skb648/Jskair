@@ -617,7 +617,7 @@ object PersonalizedGazeCalibrationFitter {
     // require >1.3 training observations per parameter before using it.
     private const val QUADRATIC_MIN_TRAINING_SAMPLES = 400
 
-    // Fix (audit #10/#11): the worst single screen region (target) and overall validation p95
-    // may not exceed this normalized error, no matter how good the average is.
-    private const val WORST_TARGET_MAX_NORMALIZED_ERROR = 0.10
+    // Fix (audit #10/#11): aligned with GazeEligibilityPolicy.MODEL_QUALITY_FLOOR (0.15)
+    // against FaceTracker's 0.10 scale so saved calibrations always remain actionable.
+    private const val WORST_TARGET_MAX_NORMALIZED_ERROR = 0.085
 }

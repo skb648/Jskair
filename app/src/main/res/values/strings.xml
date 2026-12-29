@@ -201,6 +201,7 @@
     <string name="gaze_calibration_hold_still">Collecting gaze… keep your eyes fixed on the dot</string>
     <string name="gaze_calibration_retry">Retry</string>
     <string name="gaze_calibration_restart">Restart Calibration</string>
+    <string name="gaze_calibration_clear">Reset Saved Calibration</string>
     <string name="gaze_calibration_need_eye_tracking">Eye tracking is not enabled. Turn on "Eye is Mouse" in Settings, then run calibration.</string>
     <string name="gaze_calibration_go_back">Go Back</string>
     <string name="gaze_calibration_calibrated">Calibrated ✓ — tap to re-run</string>

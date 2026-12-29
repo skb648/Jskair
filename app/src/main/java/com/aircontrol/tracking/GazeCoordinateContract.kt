@@ -75,7 +75,7 @@ data class RawIrisGaze(
 object RawIrisGazeExtractor {
     private const val HORIZONTAL_HALF_APERTURE = 0.5f
     private const val MIN_EYE_QUALITY = 0.05f
-    private const val MIN_VERTICAL_HALF_APERTURE = 0.05f
+    private const val MIN_VERTICAL_HALF_APERTURE = 0.09f
     private const val SPREAD_FULL_REJECT = 1.0f
 
     fun from(features: BinocularEyeFeatures): RawIrisGaze? {

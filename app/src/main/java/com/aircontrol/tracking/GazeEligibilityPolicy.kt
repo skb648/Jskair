@@ -45,7 +45,7 @@ object GazeEligibilityPolicy {
     const val VISIBLE_HEAD_LIMIT_DEG = 60f
     const val ACTION_ROLL_LIMIT_DEG = 45f
     const val VISIBLE_ROLL_LIMIT_DEG = 60f
-    const val MODEL_QUALITY_FLOOR = 0.35f
+    const val MODEL_QUALITY_FLOOR = 0.15f
     const val BINOCULAR_DISAGREEMENT_FLOOR = 0.25f
     const val CALIBRATION_MIN_EAR = 0.16f
     const val CALIBRATION_AGREEMENT = 0.5f
