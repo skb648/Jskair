@@ -119,4 +119,20 @@ class NativeHidInputAdapterTest {
         assertEquals(100, input.lastDx) // 1/16 exact step × GAIN 1600
         assertEquals(0, input.lastDy)
     }
+
+    @Test
+    fun `slow movement below dead zone accumulates until threshold is crossed`() {
+        val input = RecordingInput()
+        val adapter = NativeHidInputAdapter(input)
+        adapter.onHandFrame(syntheticHandFrame(0.5000f, 0.5000f, timestampMs = 1_000L))
+        // Each step is 0.0004 (< DEAD_ZONE 0.0015), so individually suppressed;
+        // step 4 reaches 0.0016 (> DEAD_ZONE) and fires once; step 5 (+0.0004) stays suppressed.
+        var x = 0.5000f
+        repeat(5) { i ->
+            x += 0.0004f
+            adapter.onHandFrame(syntheticHandFrame(x, 0.5000f, timestampMs = 1_050L + i * 50L))
+        }
+        assertEquals(1, input.sent)
+        assertTrue("accumulated slow drift must move right", input.lastDx > 0)
+    }
 }
