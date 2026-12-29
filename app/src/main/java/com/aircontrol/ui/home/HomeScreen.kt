@@ -109,6 +109,12 @@ fun HomeScreen(
     val cursorState by viewModel.cursorState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
+    val tickHaptic: () -> Unit = {
+        if (preferences.hapticFeedback) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    }
+    val pressHaptic: () -> Unit = {
+        if (preferences.hapticFeedback) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+    }
 
     LaunchedEffect(Unit) {
         viewModel.refreshPermissions()
@@ -121,12 +127,14 @@ fun HomeScreen(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         if (!granted) {
-            context.startActivity(
-                Intent(
-                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                    Uri.parse("package:${context.packageName}"),
-                ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) },
-            )
+            runCatching {
+                context.startActivity(
+                    Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:${context.packageName}"),
+                    ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) },
+                )
+            }
         }
     }
 
@@ -143,7 +151,7 @@ fun HomeScreen(
                 actions = {
                     IconButton(
                         onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            pressHaptic()
                             onNavigateToSettings()
                         },
                         modifier = Modifier.semantics {
@@ -184,30 +192,34 @@ fun HomeScreen(
                         PermissionWarningCard(
                             missingPermission = missing,
                             onFixClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                tickHaptic()
                                 when (missing) {
                                     MissingPermission.CAMERA -> {
                                         cameraPermissionLauncher.launch(android.Manifest.permission.CAMERA)
                                     }
                                     MissingPermission.ACCESSIBILITY -> {
-                                        context.startActivity(
-                                            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                            },
-                                        )
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                },
+                                            )
+                                        }
                                     }
                                     MissingPermission.NOTIFICATIONS -> {
-                                        context.startActivity(
-                                            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                                                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                            },
-                                        )
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                },
+                                            )
+                                        }
                                     }
                                 }
                             },
                             onReRunOnboarding = {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                pressHaptic()
                                 onNavigateToOnboarding()
                             },
                         )
@@ -270,7 +282,7 @@ fun HomeScreen(
                         isActive = serviceState == ServiceState.ACTIVE,
                         isPaused = serviceState == ServiceState.PAUSED,
                         onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            pressHaptic()
                             // Fix (verified critical #1): a PAUSED tap promised
                             // "tap to resume" but passed shouldEnable=false,
                             // which fully STOPPED tracking. PAUSED now resumes
@@ -432,7 +444,7 @@ fun HomeScreen(
                         telemetry = liveTelemetry,
                         selectedProfile = preferences.cursorResponseProfile,
                         onSelectProfile = { profile ->
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            tickHaptic()
                             viewModel.updateCursorResponseProfile(profile)
                         },
                     )
@@ -456,7 +468,7 @@ fun HomeScreen(
                     label = stringResource(R.string.home_cursor_mode),
                     enabled = preferences.cursorEnabled,
                     onToggle = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        tickHaptic()
                         viewModel.toggleCursorMode(it)
                     },
                     modifier = Modifier.weight(1f),
@@ -466,7 +478,7 @@ fun HomeScreen(
                     label = stringResource(R.string.home_haptics),
                     enabled = preferences.hapticFeedback,
                     onToggle = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        tickHaptic()
                         viewModel.toggleHapticFeedback(it)
                     },
                     modifier = Modifier.weight(1f),
@@ -476,7 +488,7 @@ fun HomeScreen(
                     label = stringResource(R.string.home_battery_saver),
                     enabled = preferences.batterySaver,
                     onToggle = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        tickHaptic()
                         viewModel.toggleBatterySaver(it)
                     },
                     modifier = Modifier.weight(1f),
@@ -488,7 +500,7 @@ fun HomeScreen(
             // === Action Buttons ===
             FilledTonalButton(
                 onClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    pressHaptic()
                     onNavigateToGestureMap()
                 },
                 modifier = Modifier
@@ -518,7 +530,7 @@ fun HomeScreen(
 
             FilledTonalButton(
                 onClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    pressHaptic()
                     onNavigateToCalibration()
                 },
                 modifier = Modifier

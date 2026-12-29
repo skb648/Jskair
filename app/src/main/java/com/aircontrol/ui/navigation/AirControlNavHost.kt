@@ -84,7 +84,13 @@ fun AirControlNavHost(
         }
         composable(AirControlRoute.Settings.route) {
             SettingsScreen(
-                onNavigateBack = { navController.popBackStack() },
+                onNavigateBack = {
+                    if (!navController.popBackStack()) {
+                        navController.navigate(AirControlRoute.Home.route) {
+                            popUpTo(AirControlRoute.Settings.route) { inclusive = true }
+                        }
+                    }
+                },
                 onNavigateToGazeCalibration = {
                     navController.navigate(AirControlRoute.GazeCalibration.route)
                 },

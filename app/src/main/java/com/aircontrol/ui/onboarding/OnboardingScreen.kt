@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -161,6 +162,7 @@ fun OnboardingScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .systemBarsPadding()
             .padding(Dimens.paddingXLarge),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -171,6 +173,7 @@ fun OnboardingScreen(
         ) {
             HorizontalPager(
                 state = pagerState,
+                userScrollEnabled = false,
                 modifier = Modifier.fillMaxSize(),
             ) { page ->
                 when (page) {
@@ -181,11 +184,13 @@ fun OnboardingScreen(
                             cameraLauncher.launch(android.Manifest.permission.CAMERA)
                         },
                         onOpenSettings = {
-                            context.startActivity(
-                                viewModel.permissionsManager.openAppSettings().apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                },
-                            )
+                            runCatching {
+                                context.startActivity(
+                                    viewModel.permissionsManager.openAppSettings().apply {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    },
+                                )
+                            }
                         },
                     )
                     2 -> AccessibilityPermissionStep(

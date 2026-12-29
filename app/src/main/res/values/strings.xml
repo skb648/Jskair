@@ -297,7 +297,7 @@
     <string name="settings_native_hid_env">Android API %1$d · HID API %2$s</string>
     <string name="settings_native_hid_api_available">available</string>
     <string name="settings_native_hid_api_unavailable">unavailable</string>
-    <string name="settings_native_hid_connected_hint">Connected — hardware cursor test required: watch the receiver\'s own screen (Jskair draws nothing).</string>
+    <string name="settings_native_hid_connected_hint">Connected — hardware cursor test required: watch the receiver\'s own screen (AirControl draws nothing).</string>
     <string name="settings_native_hid_howto">1) Pair this device with the receiver phone/tablet in Android Bluetooth settings. 2) Tap Refresh paired devices. 3) Tap Connect next to the receiver. 4) Move your open hand — the receiver\'s native cursor moves.</string>
     <string name="settings_native_hid_open_bt">Bluetooth settings</string>
     <string name="settings_native_hid_refresh_hosts">Refresh paired devices</string>
@@ -487,8 +487,8 @@
     <string name="hud_biometric_lock">BIOMETRIC LOCK // 21-PT</string>
     <string name="hud_scanning_field">SCANNING OPTICAL FIELD</string>
     <string name="hud_no_target">NO TARGET</string>
-    <string name="hud_raise_hands_hint">Raise one or both hands in front of the camera</string>
-    <string name="hud_pinch_hands_footer">PINCH TENSION: %1$d%%  •  HANDS: %2$d/2</string>
+    <string name="hud_raise_hands_hint">Raise your hand in front of the camera</string>
+    <string name="hud_pinch_hands_footer">PINCH: %1$d%%  •  HANDS: %2$d</string>
     <string name="hud_last_action">LAST: %1$s</string>
     <string name="hud_state_label">STATE: %1$s</string>
 

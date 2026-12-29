@@ -132,9 +132,11 @@ fun SettingSliderCard(
     valueRange: ClosedFloatingPointRange<Float>,
     modifier: Modifier = Modifier,
     steps: Int = 0,
+    enabled: Boolean = true,
+    subtitle: String? = null,
     onValueChangeFinished: (() -> Unit)? = null,
 ) {
-    val accent = MaterialTheme.colorScheme.primary
+    val accent = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
     Card(
         modifier = modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(
@@ -153,7 +155,7 @@ fun SettingSliderCard(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -169,6 +171,14 @@ fun SettingSliderCard(
                         .padding(horizontal = 12.dp, vertical = 4.dp),
                 )
             }
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(Dimens.spacing4))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             Spacer(modifier = Modifier.height(Dimens.spacing4))
             androidx.compose.material3.Slider(
                 value = value,
@@ -176,6 +186,7 @@ fun SettingSliderCard(
                 onValueChangeFinished = onValueChangeFinished,
                 valueRange = valueRange,
                 steps = steps,
+                enabled = enabled,
                 modifier = Modifier.fillMaxWidth(),
             )
         }
@@ -193,6 +204,7 @@ fun <T> SegmentedButtonGroup(
     onOptionSelected: (T) -> Unit,
     labelMapper: @Composable (T) -> String,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     val accent = MaterialTheme.colorScheme.primary
     FlowRow(
@@ -204,6 +216,7 @@ fun <T> SegmentedButtonGroup(
             FilterChip(
                 selected = option == selectedOption,
                 onClick = { onOptionSelected(option) },
+                enabled = enabled,
                 label = { Text(labelMapper(option)) },
                 leadingIcon = {
                     AnimatedVisibility(

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -33,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.animation.AnimatedVisibility
@@ -49,6 +51,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aircontrol.BuildConfig
 import com.aircontrol.R
@@ -83,6 +88,11 @@ fun SettingsScreen(
     var isDraggingGazeSensitivity by remember { androidx.compose.runtime.mutableStateOf(false) }
     var isDraggingBlinkWindow by remember { androidx.compose.runtime.mutableStateOf(false) }
     val haptics = LocalHapticFeedback.current
+    val tickHaptic: () -> Unit = {
+        if (preferences.hapticFeedback) {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+    }
     LaunchedEffect(preferences.sensitivity) { if (!isDraggingSensitivity) sensitivity = preferences.sensitivity.toFloat() }
     LaunchedEffect(preferences.cursorSpeed) { if (!isDraggingCursorSpeed) cursorSpeed = preferences.cursorSpeed.toFloat() }
     LaunchedEffect(preferences.holdDuration) { if (!isDraggingHoldDuration) holdDuration = preferences.holdDuration.toFloat() }
@@ -140,7 +150,7 @@ fun SettingsScreen(
                 valueLabel = stringResource(R.string.settings_percent_value, sensitivity.toInt()),
                 value = sensitivity,
                 onValueChange = { isDraggingSensitivity = true; sensitivity = it },
-                onValueChangeFinished = { isDraggingSensitivity = false; haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateSensitivity(sensitivity.toInt()) },
+                onValueChangeFinished = { isDraggingSensitivity = false; tickHaptic(); viewModel.updateSensitivity(sensitivity.toInt()) },
                 valueRange = 1f..100f,
             )
 
@@ -161,7 +171,7 @@ fun SettingsScreen(
                     SegmentedButtonGroup(
                         options = HandPreference.entries,
                         selectedOption = preferences.handPreference,
-                        onOptionSelected = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateHandPreference(it) },
+                        onOptionSelected = { tickHaptic(); viewModel.updateHandPreference(it) },
                         labelMapper = { it.displayName() },
                     )
                 }
@@ -184,16 +194,25 @@ fun SettingsScreen(
                     SegmentedButtonGroup(
                         options = listOf(15, 24, 30, 60),
                         selectedOption = preferences.analysisFps,
-                        onOptionSelected = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateAnalysisFps(it) },
+                        enabled = !preferences.autoFpsMatch,
+                        onOptionSelected = { tickHaptic(); viewModel.updateAnalysisFps(it) },
                         labelMapper = { stringResource(R.string.settings_analysis_fps_value, it) },
                     )
+                    if (preferences.eyeTrackingEnabled) {
+                        Spacer(modifier = Modifier.height(Dimens.spacing4))
+                        Text(
+                            text = stringResource(R.string.settings_analysis_fps_eye_cap_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     Spacer(modifier = Modifier.height(Dimens.spacing12))
                     SettingSwitchRow(
                         title = stringResource(R.string.settings_auto_fps_match),
                         subtitle = stringResource(R.string.settings_auto_fps_match_subtitle),
                         checked = preferences.autoFpsMatch,
                         onCheckedChange = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            tickHaptic()
                             viewModel.updateAutoFpsMatch(it)
                         },
                     )
@@ -226,7 +245,7 @@ fun SettingsScreen(
                     SegmentedButtonGroup(
                         options = CursorResponseProfile.entries,
                         selectedOption = preferences.cursorResponseProfile,
-                        onOptionSelected = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateCursorResponseProfile(it) },
+                        onOptionSelected = { tickHaptic(); viewModel.updateCursorResponseProfile(it) },
                         labelMapper = { it.displayName() },
                     )
                     Spacer(modifier = Modifier.height(Dimens.spacing8))
@@ -242,10 +261,11 @@ fun SettingsScreen(
 
             SettingSliderCard(
                 title = stringResource(R.string.settings_cursor_gain),
+                subtitle = stringResource(R.string.settings_cursor_gain_hint),
                 valueLabel = stringResource(R.string.settings_percent_value, cursorGain.toInt()),
                 value = cursorGain,
                 onValueChange = { isDraggingCursorGain = true; cursorGain = it },
-                onValueChangeFinished = { isDraggingCursorGain = false; haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateCursorGain(cursorGain.toInt()) },
+                onValueChangeFinished = { isDraggingCursorGain = false; tickHaptic(); viewModel.updateCursorGain(cursorGain.toInt()) },
                 valueRange = 0f..100f,
             )
 
@@ -256,7 +276,7 @@ fun SettingsScreen(
                 valueLabel = stringResource(R.string.settings_percent_value, cursorSpeed.toInt()),
                 value = cursorSpeed,
                 onValueChange = { isDraggingCursorSpeed = true; cursorSpeed = it },
-                onValueChangeFinished = { isDraggingCursorSpeed = false; haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateCursorSpeed(cursorSpeed.toInt()) },
+                onValueChangeFinished = { isDraggingCursorSpeed = false; tickHaptic(); viewModel.updateCursorSpeed(cursorSpeed.toInt()) },
                 valueRange = 1f..100f,
             )
 
@@ -267,7 +287,7 @@ fun SettingsScreen(
                 valueLabel = stringResource(R.string.settings_duration_ms_value, holdDuration.toInt()),
                 value = holdDuration,
                 onValueChange = { isDraggingHoldDuration = true; holdDuration = it },
-                onValueChangeFinished = { isDraggingHoldDuration = false; haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateHoldDuration(holdDuration.toInt()) },
+                onValueChangeFinished = { isDraggingHoldDuration = false; tickHaptic(); viewModel.updateHoldDuration(holdDuration.toInt()) },
                 valueRange = 200f..2000f,
                 steps = 8,
             )
@@ -281,7 +301,7 @@ fun SettingsScreen(
                 title = stringResource(R.string.settings_cursor_mode),
                 subtitle = stringResource(R.string.settings_cursor_mode_subtitle),
                 checked = preferences.cursorEnabled,
-                onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateCursorEnabled(it) },
+                onCheckedChange = { tickHaptic(); viewModel.updateCursorEnabled(it) },
                 icon = Icons.Default.TouchApp,
             )
 
@@ -291,7 +311,7 @@ fun SettingsScreen(
                 title = stringResource(R.string.settings_haptic_feedback),
                 subtitle = stringResource(R.string.settings_haptic_subtitle),
                 checked = preferences.hapticFeedback,
-                onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateHapticFeedback(it) },
+                onCheckedChange = { tickHaptic(); viewModel.updateHapticFeedback(it) },
                 icon = Icons.Outlined.Vibration,
             )
 
@@ -301,7 +321,7 @@ fun SettingsScreen(
                 title = stringResource(R.string.settings_status_pill),
                 subtitle = stringResource(R.string.settings_status_pill_subtitle),
                 checked = preferences.statusPillEnabled,
-                onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateStatusPillEnabled(it) },
+                onCheckedChange = { tickHaptic(); viewModel.updateStatusPillEnabled(it) },
             )
 
             Spacer(modifier = Modifier.height(Dimens.spacing8))
@@ -310,7 +330,7 @@ fun SettingsScreen(
                 title = stringResource(R.string.settings_battery_saver),
                 subtitle = stringResource(R.string.settings_battery_saver_subtitle),
                 checked = preferences.batterySaver,
-                onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateBatterySaver(it) },
+                onCheckedChange = { tickHaptic(); viewModel.updateBatterySaver(it) },
             )
 
             Spacer(modifier = Modifier.height(Dimens.spacing8))
@@ -319,7 +339,7 @@ fun SettingsScreen(
                 title = stringResource(R.string.settings_start_on_boot),
                 subtitle = stringResource(R.string.settings_start_on_boot_subtitle),
                 checked = preferences.startOnBoot,
-                onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateStartOnBoot(it) },
+                onCheckedChange = { tickHaptic(); viewModel.updateStartOnBoot(it) },
             )
 
             Spacer(modifier = Modifier.height(Dimens.spacing24))
@@ -331,7 +351,7 @@ fun SettingsScreen(
                 title = stringResource(R.string.settings_dwell_to_click),
                 subtitle = stringResource(R.string.settings_dwell_to_click_subtitle),
                 checked = preferences.dwellEnabled,
-                onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateDwellEnabled(it) },
+                onCheckedChange = { tickHaptic(); viewModel.updateDwellEnabled(it) },
             )
 
             Spacer(modifier = Modifier.height(Dimens.spacing12))
@@ -340,8 +360,9 @@ fun SettingsScreen(
                 title = stringResource(R.string.settings_dwell_duration),
                 valueLabel = stringResource(R.string.settings_duration_ms_value, dwellDuration.toInt()),
                 value = dwellDuration,
+                enabled = preferences.dwellEnabled,
                 onValueChange = { isDraggingDwellDuration = true; dwellDuration = it },
-                onValueChangeFinished = { isDraggingDwellDuration = false; haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateDwellDuration(dwellDuration.toInt()) },
+                onValueChangeFinished = { isDraggingDwellDuration = false; tickHaptic(); viewModel.updateDwellDuration(dwellDuration.toInt()) },
                 valueRange = 400f..3000f,
                 steps = 12,
             )
@@ -352,7 +373,7 @@ fun SettingsScreen(
                 title = stringResource(R.string.settings_sit_back_mode),
                 subtitle = stringResource(R.string.settings_sit_back_mode_subtitle),
                 checked = preferences.sitBackMode,
-                onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateSitBackMode(it) },
+                onCheckedChange = { tickHaptic(); viewModel.updateSitBackMode(it) },
             )
 
             Spacer(modifier = Modifier.height(Dimens.spacing12))
@@ -400,7 +421,7 @@ fun SettingsScreen(
                         title = stringResource(R.string.settings_gpu_acceleration),
                         subtitle = stringResource(R.string.settings_gpu_acceleration_subtitle),
                         checked = preferences.gpuAccelerationEnabled,
-                        onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateGpuAccelerationEnabled(it) },
+                        onCheckedChange = { tickHaptic(); viewModel.updateGpuAccelerationEnabled(it) },
                     )
 
                     Spacer(modifier = Modifier.height(Dimens.spacing8))
@@ -409,7 +430,7 @@ fun SettingsScreen(
                         title = stringResource(R.string.settings_stationary_click),
                         subtitle = stringResource(R.string.settings_stationary_click_subtitle),
                         checked = preferences.stationaryClickEnabled,
-                        onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateStationaryClickEnabled(it) },
+                        onCheckedChange = { tickHaptic(); viewModel.updateStationaryClickEnabled(it) },
                     )
 
                     Spacer(modifier = Modifier.height(Dimens.spacing8))
@@ -418,7 +439,7 @@ fun SettingsScreen(
                         title = stringResource(R.string.settings_palm_home),
                         subtitle = stringResource(R.string.settings_palm_home_subtitle),
                         checked = preferences.palmHomeEnabled,
-                        onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updatePalmHomeEnabled(it) },
+                        onCheckedChange = { tickHaptic(); viewModel.updatePalmHomeEnabled(it) },
                     )
 
                     Spacer(modifier = Modifier.height(Dimens.spacing8))
@@ -427,7 +448,7 @@ fun SettingsScreen(
                         title = stringResource(R.string.settings_swipe_open_palm),
                         subtitle = stringResource(R.string.settings_swipe_open_palm_subtitle),
                         checked = preferences.swipeRequiresOpenHand,
-                        onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateSwipeRequiresOpenHand(it) },
+                        onCheckedChange = { tickHaptic(); viewModel.updateSwipeRequiresOpenHand(it) },
                     )
 
                     Spacer(modifier = Modifier.height(Dimens.spacing8))
@@ -436,7 +457,7 @@ fun SettingsScreen(
                         title = stringResource(R.string.settings_invert_scroll),
                         subtitle = stringResource(R.string.settings_invert_scroll_subtitle),
                         checked = preferences.invertScrollDirection,
-                        onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateInvertScrollDirection(it) },
+                        onCheckedChange = { tickHaptic(); viewModel.updateInvertScrollDirection(it) },
                     )
 
                     Spacer(modifier = Modifier.height(Dimens.spacing8))
@@ -445,7 +466,7 @@ fun SettingsScreen(
                         title = stringResource(R.string.settings_reduced_motion),
                         subtitle = stringResource(R.string.settings_reduced_motion_subtitle),
                         checked = preferences.reducedMotion,
-                        onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateReducedMotion(it) },
+                        onCheckedChange = { tickHaptic(); viewModel.updateReducedMotion(it) },
                     )
                 }
             }
@@ -459,7 +480,7 @@ fun SettingsScreen(
                 title = stringResource(R.string.settings_eye_is_mouse),
                 subtitle = stringResource(R.string.settings_eye_is_mouse_subtitle),
                 checked = preferences.eyeTrackingEnabled,
-                onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateEyeTrackingEnabled(it) },
+                onCheckedChange = { tickHaptic(); viewModel.updateEyeTrackingEnabled(it) },
             )
 
             Spacer(modifier = Modifier.height(Dimens.spacing12))
@@ -490,7 +511,7 @@ fun SettingsScreen(
                     valueLabel = stringResource(R.string.settings_percent_value, gazeSensitivity.toInt()),
                     value = gazeSensitivity,
                     onValueChange = { isDraggingGazeSensitivity = true; gazeSensitivity = it },
-                    onValueChangeFinished = { isDraggingGazeSensitivity = false; haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateGazeSensitivity(gazeSensitivity.toInt()) },
+                    onValueChangeFinished = { isDraggingGazeSensitivity = false; tickHaptic(); viewModel.updateGazeSensitivity(gazeSensitivity.toInt()) },
                     valueRange = 0f..100f,
                 )
 
@@ -500,7 +521,7 @@ fun SettingsScreen(
                     title = stringResource(R.string.settings_invert_gaze),
                     subtitle = stringResource(R.string.settings_invert_gaze_subtitle),
                     checked = preferences.gazeInvertX,
-                    onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateGazeInvertX(it) },
+                    onCheckedChange = { tickHaptic(); viewModel.updateGazeInvertX(it) },
                 )
             }
 
@@ -533,7 +554,7 @@ fun SettingsScreen(
                 title = stringResource(R.string.settings_blink_click),
                 subtitle = stringResource(R.string.settings_blink_click_subtitle),
                 checked = preferences.blinkClickEnabled,
-                onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateBlinkClickEnabled(it) },
+                onCheckedChange = { tickHaptic(); viewModel.updateBlinkClickEnabled(it) },
             )
 
             Spacer(modifier = Modifier.height(Dimens.spacing8))
@@ -542,10 +563,12 @@ fun SettingsScreen(
             // unnaturally slow blink; now the user picks what feels natural.
             SettingSliderCard(
                 title = stringResource(R.string.settings_blink_window),
+                subtitle = stringResource(R.string.settings_blink_window_subtitle),
                 valueLabel = stringResource(R.string.settings_duration_ms_value, blinkWindow.toInt()),
                 value = blinkWindow,
+                enabled = preferences.blinkClickEnabled,
                 onValueChange = { isDraggingBlinkWindow = true; blinkWindow = it },
-                onValueChangeFinished = { isDraggingBlinkWindow = false; haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateBlinkWindowMs(blinkWindow.toInt()) },
+                onValueChangeFinished = { isDraggingBlinkWindow = false; tickHaptic(); viewModel.updateBlinkWindowMs(blinkWindow.toInt()) },
                 valueRange = 150f..500f,
             )
 
@@ -640,7 +663,7 @@ fun SettingsScreen(
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(Dimens.iconMedium),
                         )
-                        Spacer(modifier = Modifier.padding(Dimens.spacing8))
+                        Spacer(modifier = Modifier.width(Dimens.spacing8))
                         Text(
                             text = stringResource(R.string.settings_privacy_note),
                             style = MaterialTheme.typography.bodySmall,
@@ -651,13 +674,36 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.height(Dimens.spacing16))
 
                     // OEM background survival guard
-                    val batteryUnrestricted = remember {
-                        com.aircontrol.util.OemBatteryGuard.isIgnoringBatteryOptimizations(context)
+                    val settingsLifecycleOwner = LocalLifecycleOwner.current
+                    var batteryUnrestricted by remember {
+                        mutableStateOf(
+                            com.aircontrol.util.OemBatteryGuard.isIgnoringBatteryOptimizations(context),
+                        )
+                    }
+                    DisposableEffect(settingsLifecycleOwner, context) {
+                        val observer = LifecycleEventObserver { _, event ->
+                            if (event == Lifecycle.Event.ON_RESUME) {
+                                batteryUnrestricted =
+                                    com.aircontrol.util.OemBatteryGuard.isIgnoringBatteryOptimizations(context)
+                            }
+                        }
+                        settingsLifecycleOwner.lifecycle.addObserver(observer)
+                        onDispose { settingsLifecycleOwner.lifecycle.removeObserver(observer) }
                     }
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { com.aircontrol.util.OemBatteryGuard.openBatterySettings(context) },
+                            .clickable {
+                                tickHaptic()
+                                val opened = com.aircontrol.util.OemBatteryGuard.openBatterySettings(context)
+                                if (!opened) {
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        R.string.settings_battery_guard_title,
+                                        android.widget.Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            },
                         colors = CardDefaults.cardColors(
                             containerColor = MaterialTheme.colorScheme.surfaceVariant,
                         ),
@@ -711,7 +757,7 @@ fun SettingsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                tickHaptic()
                                 com.aircontrol.runtime.DiagnosticReportBuilder.shareReport(context)
                             },
                         colors = CardDefaults.cardColors(

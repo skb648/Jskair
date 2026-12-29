@@ -54,14 +54,15 @@ object OemBatteryGuard {
     }.getOrDefault(false)
 
     /** Opens the best available battery/background whitelist screen safely. */
-    fun openBatterySettings(context: Context) {
+    fun openBatterySettings(context: Context): Boolean {
+        val unrestricted = isIgnoringBatteryOptimizations(context)
         val candidates = buildList {
-            if (!isIgnoringBatteryOptimizations(context)) {
-                add(
-                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
-                )
+            if (unrestricted) {
+                addAll(oemVendorIntents())
+            } else {
+                add(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                addAll(oemVendorIntents())
             }
-            addAll(oemVendorIntents())
             add(
                 Intent(
                     Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
@@ -75,12 +76,27 @@ object OemBatteryGuard {
             val resolvable = runCatching { intent.resolveActivity(pm) != null }.getOrDefault(false)
             if (resolvable) {
                 val started = runCatching { context.startActivity(intent); true }.getOrDefault(false)
-                if (started) return
+                if (started) return true
             }
         }
+        return false
     }
 
     private fun oemVendorIntents(): List<Intent> = when (detectOem()) {
+        OemFamily.SAMSUNG -> listOf(
+            Intent().setComponent(
+                ComponentName(
+                    "com.samsung.android.lool",
+                    "com.samsung.android.sm.battery.ui.BatteryActivity",
+                ),
+            ),
+            Intent().setComponent(
+                ComponentName(
+                    "com.samsung.android.sm",
+                    "com.samsung.android.sm.ui.battery.BatteryActivity",
+                ),
+            ),
+        )
         OemFamily.XIAOMI -> listOf(
             Intent().setComponent(
                 ComponentName(
@@ -88,6 +104,7 @@ object OemBatteryGuard {
                     "com.miui.permcenter.autostart.AutoStartManagementActivity",
                 ),
             ),
+            Intent("miui.intent.action.OP_AUTO_START").addCategory(Intent.CATEGORY_DEFAULT),
         )
         OemFamily.VIVO -> listOf(
             Intent().setComponent(
@@ -104,6 +121,12 @@ object OemBatteryGuard {
                     "com.coloros.safecenter.permission.startup.StartupAppListActivity",
                 ),
             ),
+            Intent().setComponent(
+                ComponentName(
+                    "com.oplus.battery",
+                    "com.oplus.powermanager.fuelgaue.PowerUsageModelActivity",
+                ),
+            ),
         )
         OemFamily.ONEPLUS -> listOf(
             Intent().setComponent(
@@ -112,7 +135,13 @@ object OemBatteryGuard {
                     "com.oneplus.security.chainlaunch.view.ChainLaunchAppListActivity",
                 ),
             ),
+            Intent().setComponent(
+                ComponentName(
+                    "com.oplus.battery",
+                    "com.oplus.powermanager.fuelgaue.PowerUsageModelActivity",
+                ),
+            ),
         )
-        else -> emptyList()
+        OemFamily.GENERIC -> emptyList()
     }
 }

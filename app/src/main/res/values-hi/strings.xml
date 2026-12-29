@@ -241,8 +241,8 @@
     <string name="debug_camera_preview_desc">हैंड ट्रैकिंग स्केलेटन ओवरले के साथ लाइव कैमरा पूर्वावलोकन</string>
     <string name="debug_engine_state_label">स्थिति: %s</string>
     <string name="debug_pose_label">पोज़: %s</string>
-    <string name="debug_guard_failures_label">बरामद विफलताएँ: %1$d</string>
-    <string name="debug_guard_failures_none">कोई बरामद विफलता नहीं</string>
+    <string name="debug_guard_failures_label">सुरक्षा विफलताएँ: %1$d</string>
+    <string name="debug_guard_failures_none">कोई सुरक्षा विफलता नहीं</string>
     <string name="debug_gesture_label_desc">वर्तमान में पहचाना गया जेस्चर नाम</string>
 
     <!-- Common -->
@@ -289,7 +289,7 @@
     <string name="settings_native_hid_env">Android API %1$d · HID API %2$s</string>
     <string name="settings_native_hid_api_available">उपलब्ध</string>
     <string name="settings_native_hid_api_unavailable">अनुपलब्ध</string>
-    <string name="settings_native_hid_connected_hint">कनेक्टेड — हार्डवेयर कर्सर परीक्षण आवश्यक: रिसीवर की अपनी स्क्रीन देखें (Jskair कुछ नहीं बनाता)।</string>
+    <string name="settings_native_hid_connected_hint">कनेक्टेड — हार्डवेयर कर्सर परीक्षण आवश्यक: रिसीवर की अपनी स्क्रीन देखें (AirControl कुछ नहीं बनाता)।</string>
     <string name="settings_native_hid_howto">1) Android ब्लूटूथ सेटिंग्स में इस डिवाइस को रिसीवर फ़ोन/टैबलेट से पेयर करें। 2) पेयर किए गए डिवाइस रिफ्रेश करें टैप करें। 3) रिसीवर के आगे कनेक्ट टैप करें। 4) अपना खुला हाथ हिलाएँ — रिसीवर का नेटिव कर्सर हिलता है।</string>
     <string name="settings_native_hid_open_bt">ब्लूटूथ सेटिंग्स</string>
     <string name="settings_native_hid_refresh_hosts">पेयर किए गए डिवाइस रिफ्रेश करें</string>
@@ -478,8 +478,8 @@
     <string name="hud_biometric_lock">बायोमेट्रिक लॉक // 21-PT</string>
     <string name="hud_scanning_field">ऑप्टिकल फ़ील्ड स्कैन हो रहा है</string>
     <string name="hud_no_target">कोई लक्ष्य नहीं</string>
-    <string name="hud_raise_hands_hint">कैमरे के सामने एक या दोनों हाथ उठाएँ</string>
-    <string name="hud_pinch_hands_footer">पिंच तनाव: %1$d%%  •  हाथ: %2$d/2</string>
+    <string name="hud_raise_hands_hint">कैमरे के सामने अपना हाथ उठाएँ</string>
+    <string name="hud_pinch_hands_footer">पिंच निकटता: %1$d%%  •  हाथ: %2$d</string>
     <string name="hud_last_action">पिछला: %1$s</string>
     <string name="hud_state_label">स्थिति: %1$s</string>
 

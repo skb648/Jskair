@@ -157,7 +157,9 @@ fun AnimatedPowerButton(
 
         // Power icon in center
         Canvas(modifier = Modifier.size(size * 0.4f)) {
-            val iconSize = size.toPx() * 0.2f
+            val d = this.size.minDimension
+            val stroke = d * 0.10f
+            val iconSize = (d - stroke) * 0.46f
             val iconColor = if (isActive) ringColor else inactiveIconColor
 
             // Vertical line at top
@@ -165,7 +167,7 @@ fun AnimatedPowerButton(
                 color = iconColor,
                 start = Offset(center.x, center.y - iconSize),
                 end = Offset(center.x, center.y - iconSize * 0.2f),
-                strokeWidth = size.toPx() * 0.04f,
+                strokeWidth = stroke,
                 cap = StrokeCap.Round,
             )
 
@@ -176,8 +178,8 @@ fun AnimatedPowerButton(
                 sweepAngle = 270f,
                 useCenter = false,
                 topLeft = Offset(center.x - iconSize, center.y - iconSize),
-                size = Size(iconSize * 2, iconSize * 2),
-                style = Stroke(width = size.toPx() * 0.04f, cap = StrokeCap.Round),
+                size = Size(iconSize * 2f, iconSize * 2f),
+                style = Stroke(width = stroke, cap = StrokeCap.Round),
             )
         }
     }
