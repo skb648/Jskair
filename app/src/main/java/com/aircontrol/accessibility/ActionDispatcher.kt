@@ -115,13 +115,12 @@ class ActionDispatcher @Inject constructor(
         private const val MIN_MOVING_PINCH_VELOCITY = 0.55f
         private const val MAX_MOVING_PINCH_VELOCITY = 1.10f
         private const val TAP_PATH_DISPLACEMENT_PX = 3f
-        private const val DRAG_STEP_DURATION_MS = 28L
-        private const val DRAG_END_DURATION_MS = 120L
+        private const val DRAG_STEP_DURATION_MS = 52L
+        private const val DRAG_END_DURATION_MS = 24L
         private const val HAPTIC_TICK_MS = 15L
         private const val MAX_DRAG_STEP_FRACTION = 0.22f
         private const val DRAG_START_SLOP_FRACTION = 0.025f
         private const val MIN_DRAG_START_SLOP_PX = 12f
-        private const val MIN_DRAG_VELOCITY_PX_MS = 0.10f
 
         const val KEY_SWIPE_LEFT = "swipe_left"
         const val KEY_SWIPE_RIGHT = "swipe_right"
@@ -154,7 +153,8 @@ class ActionDispatcher @Inject constructor(
         const val TOP_DEAD_ZONE = 0.06f
         const val TOP_DEAD_ZONE_SIT_BACK = 0.03f
 
-        private fun pointerGainFactor(): Float = 0.5f + cursorGain.coerceIn(0f, 1f)
+        // Keep [0, 1] fully reachable even at cursorGain=0 (1.0x); higher gain speeds reach up to 1.75x.
+        private fun pointerGainFactor(): Float = 1.0f + cursorGain.coerceIn(0f, 1f) * 0.75f
 
         fun normalizeDirect(norm: Float, screenDim: Int): Float =
             if (screenDim <= 0 || !norm.isFinite()) 0f else norm.coerceIn(0f, 1f) * screenDim
@@ -310,6 +310,7 @@ class ActionDispatcher @Inject constructor(
     @Volatile private var dragStrokeGen = 0L
     @Volatile private var dragStrokeStartedAtMs = 0L
     @Volatile private var isDragging = false
+    val isDragActive: Boolean get() = isDragging
     @Volatile private var wasEverDraggingThisPinch = false
     @Volatile private var lastDragEndMs = 0L
     @Volatile private var dragCurrentX = 0f
@@ -451,6 +452,17 @@ class ActionDispatcher @Inject constructor(
                 pinchLastY = pinchStartPixelY
                 pinchIsDrag = false
                 wasEverDraggingThisPinch = false
+            } else if (event is GestureEvent.Pinch && event.phase == PinchPhase.END &&
+                (isDragging || wasEverDraggingThisPinch)
+            ) {
+                // Always lift an active drag stroke cleanly even if hand left frame or cooled down.
+                val service = accessibilityServiceRef.get()
+                if (isDragging && service != null) {
+                    finishDragStroke(service, dragCurrentX, dragCurrentY, screenWidth, screenHeight)
+                }
+                wasEverDraggingThisPinch = false
+                resetDragState()
+                return true
             } else if (engineState == GestureEngineState.COOLDOWN) {
                 reportBlocked(BlockReason.GESTURE_COOLDOWN)
             }
@@ -490,8 +502,6 @@ class ActionDispatcher @Inject constructor(
                             val dy = targetY - pinchStartPixelY
                             val dist = kotlin.math.sqrt(dx * dx + dy * dy)
                             if (dist < slop) return true
-                            val elapsedMs = nowMonotonicMs() - pinchStartTimeMs
-                            if (elapsedMs > 200L && (dist / elapsedMs) < MIN_DRAG_VELOCITY_PX_MS) return true
                         }
                         return dispatchDrag(service, targetX, targetY, screenWidth, screenHeight)
                     }
@@ -499,14 +509,18 @@ class ActionDispatcher @Inject constructor(
                 }
                 PinchPhase.END -> {
                     val now = nowMonotonicMs()
-                    val recentlyEndedDrag = lastDragEndMs > 0L && (now - lastDragEndMs) in 0L until 250L
-                    if (isDragging || wasEverDraggingThisPinch || recentlyEndedDrag) {
+                    if (isDragging || wasEverDraggingThisPinch) {
                         if (isDragging && service != null) {
-                            finishDragStroke(service, pinchLastX, pinchLastY, screenWidth, screenHeight)
+                            // Lift cleanly in place at dragCurrentX/Y — never drag backward toward start.
+                            finishDragStroke(service, dragCurrentX, dragCurrentY, screenWidth, screenHeight)
                         }
                         wasEverDraggingThisPinch = false
                         resetDragState()
                         return true
+                    }
+                    // Suppress immediate accidental re-tap right after a drag without extending the window.
+                    if (lastDragEndMs > 0L && (now - lastDragEndMs) in 0L until 200L) {
+                        return false
                     }
                     if (service == null) return false
                     val holdDurationMs = now - pinchStartTimeMs
@@ -516,7 +530,8 @@ class ActionDispatcher @Inject constructor(
                     }
                     val customPinchAction = matchCustomGesture(Pose.PINCH)
                     val baseAction = customPinchAction ?: gestureMap[KEY_POSE_PINCH] ?: GestureAction.TAP
-                    val action = if (baseAction == GestureAction.TAP && holdDurationMs >= LONG_PRESS_DURATION_MS) {
+                    val configuredLongPressMs = currentPreferences.holdDuration.coerceIn(200, 2000).toLong()
+                    val action = if (baseAction == GestureAction.TAP && holdDurationMs >= configuredLongPressMs) {
                         GestureAction.LONG_PRESS
                     } else {
                         baseAction
@@ -536,7 +551,12 @@ class ActionDispatcher @Inject constructor(
         val action = when (event) {
             is GestureEvent.Swipe -> {
                 val mapped = gestureMap[swipeKey(event.direction)]
-                if (cursorY < 0.10f &&
+                val mappedScreenYNorm = if (screenHeight > 0) {
+                    mapCursorY(cursorY, screenHeight, fromGaze, screenWidth) / screenHeight.toFloat()
+                } else {
+                    cursorY
+                }
+                if (mappedScreenYNorm < 0.08f &&
                     event.direction == com.aircontrol.gesture.model.SwipeDirection.DOWN &&
                     mapped == GestureAction.SCROLL_DOWN
                 ) {
@@ -782,9 +802,9 @@ class ActionDispatcher @Inject constructor(
             lineTo(p[2], p[3])
         }
         val logicalAction = when {
-            dx > 0f -> GestureAction.SCROLL_RIGHT
-            dx < 0f -> GestureAction.SCROLL_LEFT
-            dy > 0f -> GestureAction.SCROLL_DOWN
+            effectiveDx > 0f -> GestureAction.SCROLL_RIGHT
+            effectiveDx < 0f -> GestureAction.SCROLL_LEFT
+            effectiveDy > 0f -> GestureAction.SCROLL_DOWN
             else -> GestureAction.SCROLL_UP
         }
         return submitGesture(
@@ -809,12 +829,13 @@ class ActionDispatcher @Inject constructor(
             prevStroke = lastDragStroke
             gen = dragStrokeGen
         }
-        val target = clampScreenPoint(x, y, screenWidth, screenHeight) ?: (dragCurrentX to dragCurrentY)
-        val cur = clampScreenPoint(dragCurrentX, dragCurrentY, screenWidth, screenHeight) ?: target
+        val lift = clampScreenPoint(dragCurrentX, dragCurrentY, screenWidth, screenHeight)
+            ?: clampScreenPoint(x, y, screenWidth, screenHeight)
+            ?: return
         if (prevStroke != null) {
+            // Stationary lift at current drag position prevents reverse velocity fling (snap-back).
             val path = Path().apply {
-                moveTo(cur.first, cur.second)
-                lineTo(target.first, target.second)
+                moveTo(lift.first, lift.second)
             }
             runCatching {
                 val endStroke = prevStroke.continueStroke(path, 0L, DRAG_END_DURATION_MS, false)
@@ -861,8 +882,6 @@ class ActionDispatcher @Inject constructor(
                 dragCurrentX = clampedStart.first
                 dragCurrentY = clampedStart.second
                 pinchStartTimeMs = now
-                pinchStartX = clampedStart.first
-                pinchStartY = clampedStart.second
                 pinchIsDrag = true
             }
             return submitted
@@ -909,6 +928,8 @@ class ActionDispatcher @Inject constructor(
             dragCurrentX = nextX
             dragCurrentY = nextY
             wasEverDraggingThisPinch = true
+        } else {
+            resetDragState()
         }
         return submitted
     }

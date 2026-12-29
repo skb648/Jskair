@@ -143,6 +143,8 @@ class MainActivity : ComponentActivity() {
             }
             val prefs = runCatching { settingsRepository.userPreferences.first() }.getOrNull() ?: return@launch
             if (ready != null && (prefs.gesturesEnabled || explicitResume) &&
+                !com.aircontrol.ui.Suppression.isSuppressed() &&
+                cameraServiceManager.autoReviveEnabled &&
                 !cameraServiceManager.isTracking()) {
                 cameraServiceManager.startTracking()
             }

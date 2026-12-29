@@ -105,8 +105,8 @@ class HomeViewModel @Inject constructor(
         when {
             !prefs.gesturesEnabled -> ServiceState.OFF
             !perms.allGranted -> ServiceState.OFF
-            !isRunning -> ServiceState.OFF
             isPaused -> ServiceState.PAUSED
+            !isRunning -> ServiceState.OFF
             else -> ServiceState.ACTIVE
         }
     }.stateIn(
@@ -146,7 +146,9 @@ class HomeViewModel @Inject constructor(
         viewModelScope.launch {
             CameraService.isRunning.collect { running ->
                 if (running) {
-                    sessionStartedAtMs = SystemClock.elapsedRealtime()
+                    if (sessionStartedAtMs == 0L) {
+                        sessionStartedAtMs = SystemClock.elapsedRealtime()
+                    }
                     startUptimeTimer()
                     startHandDetectionCollection()
                 } else {
@@ -181,7 +183,8 @@ class HomeViewModel @Inject constructor(
             }.collect { (frame, perHandMap) ->
                 _handDetected.value = frame.isDetected
                 _liveLandmarks.value = if (frame.isDetected && frame.landmarks.size >= 21) {
-                    frame.landmarks.map { (1f - it.x).coerceIn(0f, 1f) to it.y.coerceIn(0f, 1f) }
+                    // Frames are already mirrored once before MediaPipe inference.
+                    frame.landmarks.map { it.x.coerceIn(0f, 1f) to it.y.coerceIn(0f, 1f) }
                 } else {
                     emptyList()
                 }
@@ -198,8 +201,9 @@ class HomeViewModel @Inject constructor(
                         confidence = hand.confidence,
                         isValid = hand.isValid,
                         isPrimaryPointer = snapshot?.isPrimaryPointer ?: (hand.trackId == frame.primaryTrackId),
-                        landmarks = hand.landmarks.map { (1f - it.x).coerceIn(0f, 1f) to it.y.coerceIn(0f, 1f) },
+                        landmarks = hand.landmarks.map { it.x.coerceIn(0f, 1f) to it.y.coerceIn(0f, 1f) },
                         pinchProximity = snapshot?.pinchProximity ?: 0f,
+                        frameAspectRatio = hand.frameAspectRatio,
                     )
                 }
             }

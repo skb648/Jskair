@@ -885,6 +885,9 @@ class GestureControlAccessibilityService : AccessibilityService() {
                 // "show your open palm" guidance could never appear for a new user.
                 if (frame.isDetected) lastHandDetectedMs = nowMs
 
+                if (com.aircontrol.ui.Suppression.isSuppressed()) {
+                    return@collectGuarded
+                }
                 val preference = currentPreferences.handPreference
                 val matchingHands = if (preference == com.aircontrol.data.model.HandPreference.ANY) {
                     frame.validHands
@@ -894,8 +897,17 @@ class GestureControlAccessibilityService : AccessibilityService() {
                     } else {
                         Handedness.RIGHT
                     }
-                    frame.validHands.filter {
+                    val filtered = frame.validHands.filter {
                         it.handedness == targetHandedness || it.handedness == Handedness.UNKNOWN
+                    }
+                    // Honor MultiHandAssociator continuity fallback when the sole tracked primary hand
+                    // briefly flips its handedness label mid-pinch/mid-drag.
+                    if (filtered.isEmpty() && frame.validHands.size == 1 &&
+                        frame.primaryTrackId != null && frame.validHands[0].trackId == frame.primaryTrackId
+                    ) {
+                        frame.validHands
+                    } else {
+                        filtered
                     }
                 }
                 if (matchingHands.isNotEmpty()) {
@@ -1492,6 +1504,11 @@ class GestureControlAccessibilityService : AccessibilityService() {
                 } else if (event.phase == com.aircontrol.gesture.model.PinchPhase.MOVE) {
                     cursorX = event.x
                     cursorY = event.y
+                } else if (event.phase == com.aircontrol.gesture.model.PinchPhase.END &&
+                    (actionDispatcher?.isDragActive == true)
+                ) {
+                    cursorX = event.x
+                    cursorY = event.y
                 } else {
                     val pinned = (cursorController as? com.aircontrol.control.CursorControllerImpl)
                         ?.pinnedClickPosition()
@@ -1512,11 +1529,11 @@ class GestureControlAccessibilityService : AccessibilityService() {
                 when (event.phase) {
                     com.aircontrol.gesture.model.PinchPhase.START -> {
                         freezeCursorBriefly(CURSOR_FREEZE_MS_PINCH)
-                        serviceScope.launch(Dispatchers.Main) { cursorOverlay?.setDragging(true) }
                     }
                     com.aircontrol.gesture.model.PinchPhase.MOVE -> {
-                        unfreezeCursor()
-                        serviceScope.launch(Dispatchers.Main) { cursorOverlay?.setDragging(true) }
+                        if (actionDispatcher?.isDragActive == true) {
+                            unfreezeCursor()
+                        }
                     }
                     com.aircontrol.gesture.model.PinchPhase.END -> {
                         unfreezeCursor()
@@ -1530,8 +1547,6 @@ class GestureControlAccessibilityService : AccessibilityService() {
                 freezeCursorBriefly(CURSOR_FREEZE_MS_GESTURE)
                 cursorX = cursorState?.x ?: 0f
                 cursorY = cursorState?.y ?: 0f
-                hapticChoreographer.play(HapticCue.SWIPE_THUD, currentPreferences.hapticFeedback)
-                serviceScope.launch(Dispatchers.Main) { cursorOverlay?.flashSwipe(event.direction) }
             }
             is GestureEvent.PoseTriggered,
             is GestureEvent.CustomGestureTriggered,
@@ -1552,13 +1567,8 @@ class GestureControlAccessibilityService : AccessibilityService() {
             is GestureEvent.CursorMoved -> return
         }
 
-        // Fix B-3: actions taken while one of our own setup flows is on screen are
-        // filtered by ActionDispatcher.actionAllowed() - pinch/dwell/blink taps
-        // still work (the user needs them to drive the calibration UI), while
-        // Home/Back/Recents/scroll/volume are refused so the screen cannot be pulled
-        // away mid-calibration. Nothing is skipped here: cursor bookkeeping, the
-        // click pin and the dwell ring all have to keep running.
-
+        // All synthetic actions (except NONE) are suppressed during calibration/setup flows
+        // by ActionDispatcher.actionAllowed() so stray gestures cannot disrupt setup UI.
         val engineState = gestureDetector?.engineState?.value ?: return
 
         // Dispatch action. Path construction/geometry is done on Default; the
@@ -1577,12 +1587,22 @@ class GestureControlAccessibilityService : AccessibilityService() {
             )
         }
 
-        // Update controller pressed state for pinch.
-        if (dispatched && event is GestureEvent.Pinch) {
-            when (event.phase) {
-                com.aircontrol.gesture.model.PinchPhase.START -> cursorController?.performClick()
-                com.aircontrol.gesture.model.PinchPhase.MOVE -> { /* drag continues */ }
-                com.aircontrol.gesture.model.PinchPhase.END -> cursorController?.show()
+        // Update controller pressed state and feedback only for actions that actually dispatched.
+        if (dispatched) {
+            when (event) {
+                is GestureEvent.Pinch -> when (event.phase) {
+                    com.aircontrol.gesture.model.PinchPhase.START -> cursorController?.performClick()
+                    com.aircontrol.gesture.model.PinchPhase.MOVE -> if (dispatcher.isDragActive) {
+                        unfreezeCursor()
+                        withContext(Dispatchers.Main) { cursorOverlay?.setDragging(true) }
+                    }
+                    com.aircontrol.gesture.model.PinchPhase.END -> cursorController?.show()
+                }
+                is GestureEvent.Swipe -> {
+                    hapticChoreographer.play(HapticCue.SWIPE_THUD, currentPreferences.hapticFeedback)
+                    withContext(Dispatchers.Main) { cursorOverlay?.flashSwipe(event.direction) }
+                }
+                else -> Unit
             }
         }
     }

@@ -196,8 +196,11 @@ class DebugViewModel @Inject constructor(
                 _handFrame.value = frame
                 _isHandDetected.value = frame.isDetected
 
-                // Feed to gesture detector (suspending: runBlocking on Main caused jank/ANR)
-                gestureDetector.processHandFrameSuspending(frame)
+                // Only feed the singleton detector when AccessibilityService is suppressed or disconnected
+                // (prevents double-feeding duplicate timestampMs that wipes SwipeIntentArbiter windows).
+                if (Suppression.isSuppressed() || !com.aircontrol.accessibility.GestureControlAccessibilityService.isConnected.value) {
+                    gestureDetector.processHandFrameSuspending(frame)
+                }
 
                 // Measure FPS using 1-second windows
                 frameCount++
@@ -310,38 +313,57 @@ class DebugViewModel @Inject constructor(
                         .requireLensFacing(CameraSelector.LENS_FACING_FRONT)
                         .build()
 
-                    val resolutionSelector = ResolutionSelector.Builder()
-                        .setResolutionStrategy(ResolutionStrategy(android.util.Size(640, 480), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER))
+                    // Identical 4:3 resolution selector for Preview and ImageAnalysis keeps FOV
+                    // and aspect ratio locked so the skeleton matches the real hand precisely.
+                    val sharedResolutionSelector = ResolutionSelector.Builder()
+                        .setAspectRatioStrategy(androidx.camera.core.resolutionselector.AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
+                        .setResolutionStrategy(
+                            ResolutionStrategy(
+                                android.util.Size(640, 480),
+                                ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
+                            ),
+                        )
                         .build()
 
                     val preview = Preview.Builder()
-                        .setResolutionSelector(resolutionSelector)
+                        .setResolutionSelector(sharedResolutionSelector)
                         .build()
                     preview.surfaceProvider = previewView.surfaceProvider
 
-                    val analysisResolutionSelector = ResolutionSelector.Builder()
-                        .setResolutionStrategy(ResolutionStrategy(android.util.Size(480, 360), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER))
-                        .build()
-
-                    // Perf audit P6: same RGBA_8888 zero-copy path as the
-                    // service — toBitmap() wraps the frame buffer instead of
-                    // allocating a 640×480 ARGB bitmap per frame.
-                    val imageAnalysis = ImageAnalysis.Builder()
-                        .setResolutionSelector(analysisResolutionSelector)
+                    val rgbaAnalysis = ImageAnalysis.Builder()
+                        .setResolutionSelector(sharedResolutionSelector)
                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                         .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
                         .build()
-                    imageAnalysis.setAnalyzer(analysisExecutor) { imageProxy ->
+                    rgbaAnalysis.setAnalyzer(analysisExecutor) { imageProxy ->
                         processDebugFrame(imageProxy)
                     }
 
-                    provider.unbindAll()
-                    provider.bindToLifecycle(
-                        lifecycleOwner,
-                        cameraSelector,
-                        preview,
-                        imageAnalysis,
-                    )
+                    try {
+                        provider.unbindAll()
+                        provider.bindToLifecycle(
+                            lifecycleOwner,
+                            cameraSelector,
+                            preview,
+                            rgbaAnalysis,
+                        )
+                    } catch (rgbaErr: Exception) {
+                        Timber.w(rgbaErr, "Debug RGBA analysis failed; falling back to YUV")
+                        val yuvAnalysis = ImageAnalysis.Builder()
+                            .setResolutionSelector(sharedResolutionSelector)
+                            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                            .build()
+                        yuvAnalysis.setAnalyzer(analysisExecutor) { imageProxy ->
+                            processDebugFrame(imageProxy)
+                        }
+                        provider.unbindAll()
+                        provider.bindToLifecycle(
+                            lifecycleOwner,
+                            cameraSelector,
+                            preview,
+                            yuvAnalysis,
+                        )
+                    }
 
                     Timber.i("Debug camera bound successfully")
                 } catch (e: CancellationException) {

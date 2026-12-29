@@ -69,16 +69,11 @@ data class HudHandTrack(
     val isPrimaryPointer: Boolean,
     val landmarks: List<Pair<Float, Float>>,
     val pinchProximity: Float = 0f,
+    val frameAspectRatio: Float = 0.75f,
 )
 
 /**
- * Real-time 21-point MediaPipe Dual-Hand Skeleton & Tactical Biometric HUD.
- *
- * Displays:
- * - Tactical HUD corner brackets, radar crosshair, and scanning sweep
- * - Up to two simultaneous 21-landmark hand skeletons (Left and Right) with per-hand track IDs and confidence
- * - Dynamic pinch-tension vector line between thumb tip (4) and index tip (8) for each hand
- * - Telemetry strip for Engine State, Active Pose, Pinch Tension %, and Last Action
+ * Real-time 21-point MediaPipe Hand Skeleton & Tactical Biometric HUD.
  */
 @Composable
 fun BiometricHandHud(
@@ -93,20 +88,15 @@ fun BiometricHandHud(
     modifier: Modifier = Modifier,
     reducedMotion: Boolean = false,
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "hud_scan")
-    val scanRatio by infiniteTransition.animateFloat(
-        initialValue = 0.08f,
-        targetValue = 0.92f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2400, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "scan_line",
-    )
-
     val effectiveHands = if (trackedHands.isNotEmpty()) {
         trackedHands.filter { it.landmarks.size >= 21 }.sortedBy { track ->
-            track.landmarks.map { it.first.takeIf(Float::isFinite) ?: 0.5f }.average()
+            var sum = 0f
+            val lms = track.landmarks
+            for (i in lms.indices) {
+                val x = lms[i].first
+                sum += if (x.isFinite()) x else 0.5f
+            }
+            sum / lms.size
         }
     } else if (handDetected && landmarks.size >= 21) {
         listOf(
@@ -124,6 +114,21 @@ fun BiometricHandHud(
         emptyList()
     }
     val anyHandVisible = effectiveHands.isNotEmpty()
+    val scanRatio = if (!reducedMotion && !anyHandVisible) {
+        val infiniteTransition = rememberInfiniteTransition(label = "hud_scan")
+        val value by infiniteTransition.animateFloat(
+            initialValue = 0.08f,
+            targetValue = 0.92f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(2400, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "scan_line",
+        )
+        value
+    } else {
+        0.5f
+    }
 
     val stateColor = when (engineState) {
         GestureEngineState.ARMED,
@@ -261,30 +266,36 @@ fun BiometricHandHud(
                     val isDual = effectiveHands.size >= 2
                     effectiveHands.forEachIndexed { handIdx, handTrack ->
                         val handPts = handTrack.landmarks
-                        var minX = 1f
-                        var maxX = 0f
-                        var minY = 1f
-                        var maxY = 0f
+                        val aspect = handTrack.frameAspectRatio.takeIf { it.isFinite() && it in 0.25f..4.0f } ?: 0.75f
+                        var minX = Float.POSITIVE_INFINITY
+                        var maxX = Float.NEGATIVE_INFINITY
+                        var minY = Float.POSITIVE_INFINITY
+                        var maxY = Float.NEGATIVE_INFINITY
                         for (pt in handPts) {
-                            if (pt.first < minX) minX = pt.first
-                            if (pt.first > maxX) maxX = pt.first
-                            if (pt.second < minY) minY = pt.second
-                            if (pt.second > maxY) maxY = pt.second
+                            val ax = pt.first * aspect
+                            val ay = pt.second
+                            if (ax < minX) minX = ax
+                            if (ax > maxX) maxX = ax
+                            if (ay < minY) minY = ay
+                            if (ay > maxY) maxY = ay
                         }
-                        val spanX = (maxX - minX).coerceAtLeast(0.18f)
-                        val spanY = (maxY - minY).coerceAtLeast(0.18f)
+                        val spanX = (maxX - minX).coerceAtLeast(0.14f)
+                        val spanY = (maxY - minY).coerceAtLeast(0.14f)
                         val cxNorm = (minX + maxX) * 0.5f
                         val cyNorm = (minY + maxY) * 0.5f
 
-                        // effectiveHands is sorted left-to-right by cxNorm so each hand gets
-                        // its own sub-viewport and two hands never draw on top of each other.
+                        // effectiveHands is sorted left-to-right so two hands never draw on top of each other.
                         val viewportCenterX = if (!isDual) {
                             w * 0.5f
                         } else {
                             if (handIdx == 0) w * 0.27f else w * 0.73f
                         }
                         val availWidth = if (isDual) w * 0.44f else w
-                        val scale = (minOf(availWidth, h) * 0.72f) / maxOf(spanX, spanY)
+                        val pad = 10f * density
+                        val scale = minOf(
+                            (availWidth - pad * 2f).coerceAtLeast(1f) / spanX,
+                            (h - pad * 2f).coerceAtLeast(1f) / spanY,
+                        ) * 0.84f
                         val primaryBoneColor = when {
                             !handTrack.isValid -> WarningOrange
                             handIdx == 0 -> ElectricBlue
@@ -293,9 +304,9 @@ fun BiometricHandHud(
 
                         fun mapPt(idx: Int): Offset {
                             val pt = handPts[idx]
-                            val px = viewportCenterX + (pt.first - cxNorm) * scale
+                            val px = viewportCenterX + (pt.first * aspect - cxNorm) * scale
                             val py = h * 0.5f + (pt.second - cyNorm) * scale
-                            return Offset(px.coerceIn(8f, w - 8f), py.coerceIn(8f, h - 8f))
+                            return Offset(px.coerceIn(pad, w - pad), py.coerceIn(pad, h - pad))
                         }
 
                         val boneStroke = 2.2f * density

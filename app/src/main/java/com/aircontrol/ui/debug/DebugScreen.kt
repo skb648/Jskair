@@ -193,6 +193,7 @@ fun DebugScreen(
                 FpsOverlay(
                     fps = measuredFps,
                     isHandDetected = isHandDetected,
+                    modifier = Modifier.align(Alignment.TopEnd),
                 )
 
                 // Gesture label overlay at bottom center
@@ -200,6 +201,7 @@ fun DebugScreen(
                     gestureLabel = gestureLabel,
                     engineState = engineState,
                     armingProgress = armingProgress,
+                    modifier = Modifier.align(Alignment.BottomCenter),
                 )
             }
         }
@@ -421,6 +423,7 @@ private fun StatsBar(
 private fun FpsOverlay(
     fps: Int,
     isHandDetected: Boolean,
+    modifier: Modifier = Modifier,
 ) {
     val bgColor by animateColorAsState(
         targetValue = if (isHandDetected) {
@@ -438,7 +441,7 @@ private fun FpsOverlay(
     )
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .padding(Dimens.paddingSmall)
             .background(bgColor, RoundedCornerShape(Dimens.spacing8)),
         contentAlignment = Alignment.Center,
@@ -470,9 +473,10 @@ private fun GestureLabelOverlay(
     gestureLabel: String,
     engineState: GestureEngineState,
     armingProgress: Float,
+    modifier: Modifier = Modifier,
 ) {
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(Dimens.paddingMedium),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -550,6 +554,7 @@ private fun HandSkeletonOverlay(
         val canvasWidth = size.width
         val canvasHeight = size.height
         val frameAspect = handFrame.frameAspectRatio
+        val d = density
 
         fun mapPt(x: Float, y: Float): Offset {
             val mapped = mapLandmarkToFillCenter(x, y, frameAspect, canvasWidth, canvasHeight)
@@ -571,7 +576,7 @@ private fun HandSkeletonOverlay(
                     path = path,
                     color = connectionColor,
                     style = Stroke(
-                        width = 4f,
+                        width = 1.8f * d,
                         cap = StrokeCap.Round,
                         join = StrokeJoin.Round,
                     ),
@@ -580,7 +585,7 @@ private fun HandSkeletonOverlay(
         }
 
         // Draw distal bone connections (fingertip segments) with brighter color
-        val tipConnectionColor = ElectricBlue.copy(alpha = 0.7f)
+        val tipConnectionColor = ElectricBlue.copy(alpha = 0.8f)
         val tipConnections = listOf(
             3 to 4, 7 to 8, 11 to 12, 15 to 16, 19 to 20,
         )
@@ -592,29 +597,26 @@ private fun HandSkeletonOverlay(
                     color = tipConnectionColor,
                     start = mapPt(start.x, start.y),
                     end = mapPt(end.x, end.y),
-                    strokeWidth = 5f,
+                    strokeWidth = 2.4f * d,
                     cap = StrokeCap.Round,
                 )
             }
         }
 
-        // Draw all landmark points
+        // Draw all landmark points (wrist drawn once with larger marker)
         val fingerTips = setOf(4, 8, 12, 16, 20)
         handFrame.landmarks.forEachIndexed { index, landmark ->
+            if (index == 0) return@forEachIndexed
             val isTip = index in fingerTips
-            val radius = if (isTip) 10f else 6f
-            val color = when {
-                index == 0 -> wristColor
-                isTip -> tipColor
-                else -> landmarkColor
-            }
+            val radius = (if (isTip) 4.2f else 2.6f) * d
+            val color = if (isTip) tipColor else landmarkColor
             val pt = mapPt(landmark.x, landmark.y)
 
             if (isTip) {
                 drawCircle(
                     color = color.copy(alpha = 0.3f),
                     center = pt,
-                    radius = radius + 4f,
+                    radius = radius + 2.2f * d,
                 )
             }
 
@@ -631,12 +633,12 @@ private fun HandSkeletonOverlay(
             drawCircle(
                 color = wristColor.copy(alpha = 0.3f),
                 center = pt,
-                radius = 16f,
+                radius = 7.2f * d,
             )
             drawCircle(
                 color = wristColor,
                 center = pt,
-                radius = 10f,
+                radius = 4.4f * d,
             )
         }
     }
