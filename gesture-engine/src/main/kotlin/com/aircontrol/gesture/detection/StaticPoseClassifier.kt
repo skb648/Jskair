@@ -388,6 +388,6 @@ class StaticPoseClassifier(config: GestureEngineConfig) {
         /**
          * Minimum tracking confidence for custom template matching (aligned with SafetyPolicy).
          */
-        private const val MIN_TEMPLATE_MATCH_CONFIDENCE = 0.82f
+        private const val MIN_TEMPLATE_MATCH_CONFIDENCE = 0.70f
     }
 }

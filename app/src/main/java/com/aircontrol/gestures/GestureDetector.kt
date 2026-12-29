@@ -109,8 +109,7 @@ class GestureDetectorImpl @Inject constructor() : GestureDetector {
     override val cursorEvents: SharedFlow<GestureEvent.CursorMoved>
         get() = engine.cursorEvents
 
-    private val _engineState = MutableStateFlow(GestureEngineState.DISARMED)
-    override val engineState: StateFlow<GestureEngineState> = _engineState.asStateFlow()
+    override val engineState: StateFlow<GestureEngineState> get() = engine.engineState
 
     private val _currentPose = MutableStateFlow(Pose.NONE)
     override val currentPose: StateFlow<Pose> = _currentPose.asStateFlow()
@@ -206,7 +205,6 @@ class GestureDetectorImpl @Inject constructor() : GestureDetector {
             }
 
             // Forward state from engine while still owning the same serial turn.
-            _engineState.value = engine.engineState.value
             _currentPose.value = engine.currentPose.value
             _armingProgress.value = engine.armingProgress.value
             _lowConfidence.value = engine.lowConfidence.value
@@ -253,17 +251,16 @@ class GestureDetectorImpl @Inject constructor() : GestureDetector {
     }
 
     private fun clearSwipeDebug() {
-        lastRecordedHoldReason = null
-        swipeCounters.clear()
-        _swipeRejections.value = emptyMap()
         synchronized(swipeLog) {
+            lastRecordedHoldReason = null
+            swipeCounters.clear()
+            _swipeRejections.value = emptyMap()
             swipeLog.clear()
             _swipeLog.value = emptyList()
         }
     }
 
     private fun resetStateFlows() {
-        _engineState.value = GestureEngineState.DISARMED
         _currentPose.value = Pose.NONE
         _lowConfidence.value = false
         _armingProgress.value = 0f

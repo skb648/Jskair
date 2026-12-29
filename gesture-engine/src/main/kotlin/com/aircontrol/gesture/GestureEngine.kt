@@ -562,7 +562,6 @@ class GestureEngine(
             LOW_CONFIDENCE_DEBOUNCE_FRAMES
         }
         slotLowConfidence = lowConfidence
-        poseClassifier.effectiveDebounceFrames = if (lowConfidence) lowConfDebounceFrames else config.poseDebounceFrames
 
         val aspect = input.frameAspectRatio.takeIf { it.isFinite() && it in 0.4f..2.5f } ?: 1f
 
@@ -624,6 +623,10 @@ class GestureEngine(
             prevIndexTipTimestampMs = Long.MIN_VALUE
             handStillSinceMs = Long.MIN_VALUE
             currentVelocity = 0f
+            lowConfBadFrames = 0
+            lowConfGoodFrames = 0
+            lowConfidenceMode = false
+            slotLowConfidence = false
         }
 
         val pose = poseClassifier.classify(input, currentVelocity)
@@ -654,6 +657,9 @@ class GestureEngine(
         )
         slotEngineState = transition.newState
         slotArmingProgress = stateMachine.armingProgress
+        if (!isSecondarySlot && !bufferedMode) {
+            _engineState.value = slotEngineState
+        }
 
         processPinch(input, timestampMs, allowEntry = !lowConfidence, aspect = aspect)
 
@@ -665,7 +671,7 @@ class GestureEngine(
                         kotlin.math.abs(lastPalmY - palmHoldAnchorY),
                     )
                 } else 0f
-                val isMoving = !currentVelocity.isFinite() || currentVelocity > 0.05f || travel > config.palmHomeMaxCursorMovement
+                val isMoving = !currentVelocity.isFinite() || currentVelocity > 0.14f || travel > config.palmHomeMaxCursorMovement
 
                 if (!palmHolding || isMoving) {
                     palmHolding = true
@@ -715,6 +721,10 @@ class GestureEngine(
                     stateMachine.forceArm(timestampMs)
                     slotEngineState = GestureEngineState.ARMED
                     slotArmingProgress = 1f
+                    if (!isSecondarySlot && !bufferedMode) {
+                        _engineState.value = slotEngineState
+                        _armingProgress.value = slotArmingProgress
+                    }
                     armedSinceMs = timestampMs
                     emitSemanticEvent(GestureEvent.Armed(timestampMs))
                 }
@@ -834,8 +844,8 @@ class GestureEngine(
         val indexTip = input.landmarks[LandmarkIndex.INDEX_TIP]
         val wrist = input.landmarks[LandmarkIndex.WRIST]
         val middleMcp = input.landmarks[LandmarkIndex.MIDDLE_MCP]
-        val handSize = distance2D(wrist, middleMcp)
-        val rawTipDist = distance2D(thumbTip, indexTip)
+        val handSize = distance2D(wrist, middleMcp, aspect)
+        val rawTipDist = distance2D(thumbTip, indexTip, aspect)
         val handDegenerate = !handSize.isFinite() || handSize <= EPSILON || !rawTipDist.isFinite()
         val thumbIndexDistance = if (handDegenerate) Float.MAX_VALUE else (rawTipDist / handSize)
         val enterThreshold = config.scaledPinchDistanceRatio()
@@ -844,9 +854,9 @@ class GestureEngine(
         val span = (hoverThreshold - enterThreshold).coerceAtLeast(0.02f)
         slotPinchProximity = if (handDegenerate) 0f else ((hoverThreshold - thumbIndexDistance) / span).coerceIn(0f, 1f)
         val timeInState = (timestampMs - pinchStateEntryTimeMs).coerceAtLeast(0L)
+        // Allow natural bent-index ("OK") pinches whenever the hand is not a fist.
         val canEnterPinchPose = !poseClassifier.lastFrameFistLike &&
-            poseClassifier.lastRawPose != Pose.FIST &&
-            poseClassifier.lastFingerState.index
+            poseClassifier.lastRawPose != Pose.FIST
 
         when (pinchState) {
             PinchState.IDLE -> if (allowEntry && canEnterPinchPose && !handDegenerate && thumbIndexDistance < hoverThreshold) {
@@ -902,7 +912,7 @@ class GestureEngine(
                 }
             }
             PinchState.PINCH_RELEASE -> {
-                if (!handDegenerate && thumbIndexDistance < enterThreshold) {
+                if (!handDegenerate && thumbIndexDistance <= exitThreshold) {
                     pinchState = PinchState.PINCH_HOLD
                     pinchStateEntryTimeMs = timestampMs
                 } else if (timeInState >= config.pinchReleaseConfirmMs) {
@@ -921,9 +931,13 @@ class GestureEngine(
         }
     }
 
-    private fun distance2D(a: com.aircontrol.gesture.model.Landmark3D, b: com.aircontrol.gesture.model.Landmark3D): Float {
+    private fun distance2D(
+        a: com.aircontrol.gesture.model.Landmark3D,
+        b: com.aircontrol.gesture.model.Landmark3D,
+        aspect: Float = 1f,
+    ): Float {
         if (!a.x.isFinite() || !a.y.isFinite() || !b.x.isFinite() || !b.y.isFinite()) return Float.NaN
-        val dx = a.x - b.x
+        val dx = (a.x - b.x) * aspect
         val dy = a.y - b.y
         return kotlin.math.sqrt(dx * dx + dy * dy)
     }

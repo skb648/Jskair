@@ -235,10 +235,12 @@ class DynamicGestureDetector(config: GestureEngineConfig) {
         if (wristForStillness != null &&
             wristForStillness.x.isFinite() && wristForStillness.y.isFinite()
         ) {
+            // Use fixed reference ruler (not frame-jittering raw handScale) so scale noise
+            // never multiplies into large fake motion near bottom-right (0.8, 0.8).
             if (arbiter.noteHandPosition(
                     nowMs = timestampMs,
-                    xSpans = wristForStillness.x * aspect / ruler,
-                    ySpans = wristForStillness.y / ruler,
+                    xSpans = wristForStillness.x * aspect / STILLNESS_REFERENCE_SCALE,
+                    ySpans = wristForStillness.y / STILLNESS_REFERENCE_SCALE,
                 )
             ) {
                 clearWindows(clearShapes = true)
@@ -713,6 +715,7 @@ class DynamicGestureDetector(config: GestureEngineConfig) {
         private const val POSE_GATE_GRACE_FRAMES = 5
         private const val TIP_PREFERRED_MARGIN = 0.05f
         private const val MIN_RESOLVED_HAND_SCALE = 0.045f
+        private const val STILLNESS_REFERENCE_SCALE = 0.20f
         private const val MIN_PLAUSIBLE_HAND_SCALE = 0.06f
         private const val MAX_PLAUSIBLE_HAND_SCALE = 0.22f
         private const val TYPICAL_HAND_SCALE = 0.11f

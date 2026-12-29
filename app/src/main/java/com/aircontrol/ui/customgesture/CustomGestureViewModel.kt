@@ -207,12 +207,13 @@ class CustomGestureViewModel @Inject constructor(
                 var validFrames = 0
                 for (frame in frames) {
                     val lm = frame.landmarks
-                    val handSize = hypot(lm[0].x - lm[9].x, lm[0].y - lm[9].y)
+                    val aspect = frame.frameAspectRatio.takeIf { it.isFinite() && it in 0.4f..2.5f } ?: 1f
+                    val handSize = hypot((lm[0].x - lm[9].x) * aspect, lm[0].y - lm[9].y)
                     if (!handSize.isFinite() || handSize < 1e-3f) continue
                     var frameValid = true
                     for (i in LandmarkTemplate.TEMPLATE_LANDMARK_PAIRS.indices) {
                         val (a, b) = LandmarkTemplate.TEMPLATE_LANDMARK_PAIRS[i]
-                        val d = hypot(lm[a].x - lm[b].x, lm[a].y - lm[b].y) / handSize
+                        val d = hypot((lm[a].x - lm[b].x) * aspect, lm[a].y - lm[b].y) / handSize
                         if (!d.isFinite()) {
                             frameValid = false
                             break
@@ -221,7 +222,7 @@ class CustomGestureViewModel @Inject constructor(
                     if (!frameValid) continue
                     for (i in LandmarkTemplate.TEMPLATE_LANDMARK_PAIRS.indices) {
                         val (a, b) = LandmarkTemplate.TEMPLATE_LANDMARK_PAIRS[i]
-                        acc[i] += hypot(lm[a].x - lm[b].x, lm[a].y - lm[b].y) / handSize
+                        acc[i] += hypot((lm[a].x - lm[b].x) * aspect, lm[a].y - lm[b].y) / handSize
                     }
                     validFrames++
                 }

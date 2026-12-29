@@ -59,7 +59,7 @@ data class LandmarkTemplate(
          * 0.0025 per pair — strict enough to distinguish distinct hand shapes,
          * loose enough to tolerate natural hand jitter.
          */
-        const val MATCH_TOLERANCE = 0.07f // Relaxed 0.05→0.07 for jitter tolerance (avg 0.0035 per pair, still distinct)
+        const val MATCH_TOLERANCE = 0.35f // L1 sum over 20 pairs (~0.0175/pair handles real hand jitter)
 
         /**
          * Fix (audit #34): if the runner-up template's error is below

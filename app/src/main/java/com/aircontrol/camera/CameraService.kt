@@ -13,10 +13,12 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.hardware.camera2.CameraManager
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
+import android.view.Display
 import android.view.OrientationEventListener
 import android.view.Surface
 import androidx.camera.core.CameraSelector
@@ -607,7 +609,11 @@ class CameraService : LifecycleService() {
             serviceScope.launch(Dispatchers.IO) { resolveFrontCameraMetadata() }
             runCatching { cm.registerAvailabilityCallback(cameraAvailabilityCallback, null) }
         }
-        Timber.i("CameraService created")
+        val dm = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        dm?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation?.let { initialRotation ->
+            lastOrientationRotation = initialRotation
+        }
+        Timber.i("CameraService created (rotation=%d)", lastOrientationRotation)
     }
 
     @Volatile
@@ -1434,6 +1440,7 @@ class CameraService : LifecycleService() {
             desiredTrackingEnabled = desiredTrackingEnabled,
             generation = lifecycleGeneration,
         ))
+        PerfTelemetry.onTrackingPaused()
         PerfTelemetry.recordCameraLifecycle("stopped", SystemClock.elapsedRealtime())
         stopForegroundCompat()
         if (!deferStopSelf) stopSelfForCommand(commandStartId)
@@ -1500,6 +1507,7 @@ class CameraService : LifecycleService() {
         ))
         updateNotification(isPaused = true, isThermal = thermalPaused || isThermalThrottled())
         Timber.i(if (userInitiated) "Tracking paused by user (sticky)" else "Tracking paused by system")
+        PerfTelemetry.onTrackingPaused()
         PerfTelemetry.recordCameraLifecycle(
             if (userInitiated) "paused-user" else "paused-system",
             SystemClock.elapsedRealtime(),
