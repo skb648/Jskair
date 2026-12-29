@@ -177,16 +177,15 @@ class HandTrackerImpl @Inject constructor(
     }
 
     override fun processFrame(mpImage: MPImage, timestampMs: Long, onConsumed: (() -> Unit)?): Boolean {
-        val nowMs = android.os.SystemClock.elapsedRealtime()
-        val reservationToken = inFlight.tryReserve(nowMs) ?: run {
-            onConsumed?.invoke()
-            return false
-        }
         if (isClosing || !_isInitialized || isRecycledBitmapImage(mpImage)) {
             if (_isInitialized && !isClosing) {
                 Timber.e("Refusing recycled bitmap MPImage in HandTracker to avoid native crash")
             }
-            inFlight.release(reservationToken)
+            onConsumed?.invoke()
+            return false
+        }
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        val reservationToken = inFlight.tryReserve(nowMs) ?: run {
             onConsumed?.invoke()
             return false
         }
@@ -329,7 +328,7 @@ class HandTrackerImpl @Inject constructor(
                     val score = if (handednessLists.size > idx && handednessLists[idx].isNotEmpty()) {
                         handednessLists[idx][0].score()
                     } else {
-                        0f
+                        0.5f
                     }
                     RawHandDetection(
                         landmarks = landmark3DList,

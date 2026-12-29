@@ -78,6 +78,6 @@ class InFlightGate(private val timeoutMs: Long = DEFAULT_TIMEOUT_MS) {
     }
 
     companion object {
-        const val DEFAULT_TIMEOUT_MS = 1_000L
+        const val DEFAULT_TIMEOUT_MS = 4_000L
     }
 }

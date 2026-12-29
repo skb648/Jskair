@@ -71,12 +71,19 @@ object DiagnosticReportBuilder {
         )
         appendLine("Delegates: hand=${snapshot.handDelegate} face=${snapshot.faceDelegate}")
         appendLine("Interval ms: min=${snapshot.intervalMinMs} p50=${snapshot.intervalP50Ms} p95=${snapshot.intervalP95Ms} max=${snapshot.intervalMaxMs}")
-        appendLine("Hand infer ms: avg=${snapshot.handInferAvgMs} max=${snapshot.handInferMaxMs} ageP50=${snapshot.handResultAgeP50Ms} ageP95=${snapshot.handResultAgeP95Ms}")
-        appendLine("Face infer ms: avg=${snapshot.faceInferAvgMs} max=${snapshot.faceInferMaxMs} ageP50=${snapshot.faceResultAgeP50Ms} ageP95=${snapshot.faceResultAgeP95Ms}")
+        appendLine("Hand infer ms: avg=${snapshot.handInferAvgMs} max=${snapshot.handInferMaxMs} ageP50=${snapshot.handResultAgeP50Ms} ageP95=${snapshot.handResultAgeP95Ms} ageP99=${snapshot.handResultAgeP99Ms} gateBusy=${snapshot.handGateBusy}")
+        appendLine("Face infer ms: avg=${snapshot.faceInferAvgMs} max=${snapshot.faceInferMaxMs} ageP50=${snapshot.faceResultAgeP50Ms} ageP95=${snapshot.faceResultAgeP95Ms} ageP99=${snapshot.faceResultAgeP99Ms} gateBusy=${snapshot.faceGateBusy}")
         appendLine("Conversion ms: avg=${snapshot.conversionAvgMs} max=${snapshot.conversionMaxMs} | Analyzer avg=${snapshot.analyzerAvgMs} max=${snapshot.analyzerMaxMs}")
         appendLine("Cursor age ms: p50=${snapshot.cursorDispatchAgeP50Ms} p95=${snapshot.cursorDispatchAgeP95Ms}")
         appendLine("Frames: processed=${snapshot.framesProcessed} dropThrottle=${snapshot.framesDroppedThrottle} dropBackpressure=${snapshot.framesDroppedBackpressure} dropConv=${snapshot.framesDroppedConversion} shedStale=${snapshot.handFramesShedStale}")
-        appendLine("Health: handRefusals=${snapshot.handRefusals} faceRefusals=${snapshot.faceRefusals} watchdog=${snapshot.watchdogActions} camRestarts=${snapshot.cameraRestarts} camFail=${snapshot.cameraOpenFailures} exceptions=${snapshot.pipelineExceptions}")
+        appendLine("Health: handRefusals=${snapshot.handRefusals} faceRefusals=${snapshot.faceRefusals} expiredRes=${snapshot.expiredReservations} ownViol=${snapshot.frameOwnershipViolations} camUnavail=${snapshot.cameraUnavailable} watchdog=${snapshot.watchdogActions} camRestarts=${snapshot.cameraRestarts} camFail=${snapshot.cameraOpenFailures} exceptions=${snapshot.pipelineExceptions}")
+        appendLine()
+        appendLine("--- Recent Telemetry Events (latest ${snapshot.events.takeLast(20).size}) ---")
+        if (snapshot.events.isEmpty()) {
+            appendLine("(empty)")
+        } else {
+            snapshot.events.takeLast(20).forEach { appendLine(it) }
+        }
         appendLine()
         appendLine("--- Recent StageLog (latest ${stageRecords.take(20).size}) ---")
         if (stageRecords.isEmpty()) {

@@ -50,6 +50,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeoutOrNull
@@ -293,6 +294,8 @@ class CameraService : LifecycleService() {
     @Volatile private var autoFpsMatch = false
     @Volatile private var batterySaverEnabled = false
     @Volatile private var negotiatedSensorUpperFps: Int? = null
+    @Volatile private var lastBoundUpperFps: Int = 0
+    @Volatile private var cameraRetryAttempt: Int = 0
 
     private var frameWatchdogJob: Job? = null
 
@@ -921,6 +924,33 @@ class CameraService : LifecycleService() {
             return
         }
 
+        // Pre-seed mode/FPS prefs before the very first camera bind so cold start picks the
+        // right resolution (480x360 vs 640x480) and Camera2 AE FPS range in a single bind.
+        val initialPrefs = runCatching {
+            kotlinx.coroutines.withTimeoutOrNull(400L) { settingsRepository.userPreferences.first() }
+        }.getOrNull()
+        if (initialPrefs != null) {
+            autoFpsMatch = initialPrefs.autoFpsMatch
+            batterySaverEnabled = initialPrefs.batterySaver
+            eyeTrackingEnabled = initialPrefs.eyeTrackingEnabled
+            eyeOnlyMode = initialPrefs.eyeTrackingEnabled && (initialPrefs.blinkClickEnabled || initialPrefs.dwellEnabled)
+            baseConfiguredFps = resolveEffectiveFpsTarget(
+                userFps = initialPrefs.analysisFps,
+                autoFpsMatch = initialPrefs.autoFpsMatch,
+                batterySaver = initialPrefs.batterySaver,
+                eyeTrackingEnabled = initialPrefs.eyeTrackingEnabled,
+                negotiatedSensorUpperFps = negotiatedSensorUpperFps,
+            )
+            if (eyeTrackingEnabled && ::faceTracker.isInitialized && !faceTracker.isInitialized()) {
+                faceTrackerMutex.withLock {
+                    if (!isDestroyed && desiredTrackingEnabled && !faceTracker.isInitialized()) {
+                        runCatching { withContext(Dispatchers.Default) { faceTracker.initialize() } }
+                            .onFailure { Timber.e(it, "Initial face tracker init failed") }
+                    }
+                }
+            }
+        }
+
         // These collectors are session-owned and are installed exactly once. A
         // duplicate START therefore cannot create duplicate consumers/watchdogs.
         synchronized(jobsLock) {
@@ -1000,9 +1030,11 @@ class CameraService : LifecycleService() {
                 if (isDestroyed) return@collectGuarded
                 if (::handTracker.isInitialized) handTracker.setGpuAccelerationEnabled(prefs.gpuAccelerationEnabled)
                 if (::faceTracker.isInitialized) faceTracker.setGpuAccelerationEnabled(prefs.gpuAccelerationEnabled)
+                val prevAuto = autoFpsMatch
+                val prevEye = eyeTrackingEnabled
+                val prevEyeOnly = eyeOnlyMode
                 autoFpsMatch = prefs.autoFpsMatch
                 batterySaverEnabled = prefs.batterySaver
-                val prevEye = eyeTrackingEnabled
                 baseConfiguredFps = resolveEffectiveFpsTarget(
                     userFps = prefs.analysisFps,
                     autoFpsMatch = prefs.autoFpsMatch,
@@ -1012,7 +1044,11 @@ class CameraService : LifecycleService() {
                 )
                 applyConfiguredFps()
                 eyeOnlyMode = prefs.eyeTrackingEnabled && (prefs.blinkClickEnabled || prefs.dwellEnabled)
-                if (prevEye != prefs.eyeTrackingEnabled) {
+                if (eyeOnlyMode && !prevEyeOnly && ::adaptiveFpsController.isInitialized) {
+                    adaptiveFpsController.onHandLost(SystemClock.elapsedRealtime())
+                }
+                val eyeChanged = prevEye != prefs.eyeTrackingEnabled
+                if (eyeChanged) {
                     eyeTrackingEnabled = prefs.eyeTrackingEnabled
                     if (::faceTracker.isInitialized) {
                         faceTrackerMutex.withLock {
@@ -1023,19 +1059,49 @@ class CameraService : LifecycleService() {
                             } else if (!eyeTrackingEnabled && faceTracker.isInitialized()) {
                                 runCatching { withContext(Dispatchers.Default) { faceTracker.close() } }
                                     .onFailure { Timber.e(it, "Face tracker close failed") }
+                                if (::adaptiveFpsController.isInitialized) {
+                                    adaptiveFpsController.onFaceLost(SystemClock.elapsedRealtime())
+                                }
                             }
                         }
                     }
-                    // Switch analysis resolution between 480x360 (hand-only) and 640x480 (eye+hand).
-                    if (cameraBound && desiredTrackingEnabled && !isDestroyed) {
-                        serviceScope.launch {
-                            lifecycleMutex.withLock {
-                                if (!isDestroyed && desiredTrackingEnabled && cameraBound && !userPaused && !systemPaused && !thermalPaused) {
-                                    val gen = ++lifecycleGeneration
-                                    if (attemptCameraBindLocked(gen)) {
-                                        lastFrameTimestampMs = 0L
-                                        lastProcessedFrameMs = SystemClock.elapsedRealtime()
-                                    }
+                }
+                val targetRangeUpper = cachedFpsRanges
+                    ?.let { selectPreferredFpsRange(it, if (prefs.autoFpsMatch && !prefs.eyeTrackingEnabled) 60 else baseConfiguredFps)?.upper }
+                    ?: lastBoundUpperFps
+                val fpsRangeChanged = lastBoundUpperFps > 0 && targetRangeUpper != lastBoundUpperFps &&
+                    (prefs.analysisFps > lastBoundUpperFps || prefs.autoFpsMatch != prevAuto || prefs.analysisFps < lastBoundUpperFps)
+                if ((eyeChanged || fpsRangeChanged) && cameraBound && desiredTrackingEnabled && !isDestroyed) {
+                    serviceScope.launch {
+                        lifecycleMutex.withLock {
+                            if (!isDestroyed && desiredTrackingEnabled && cameraBound && !userPaused && !systemPaused && !thermalPaused) {
+                                val gen = ++lifecycleGeneration
+                                if (attemptCameraBindLocked(gen)) {
+                                    acceptingFrames = true
+                                    lastFrameTimestampMs = 0L
+                                    lastProcessedFrameMs = SystemClock.elapsedRealtime()
+                                    consecutiveConversionFailures = 0
+                                    publishState(_state.value.copy(
+                                        isRunning = true,
+                                        isPaused = false,
+                                        actualState = TrackingState.RUNNING,
+                                        desiredTrackingEnabled = true,
+                                        generation = gen,
+                                        reason = null,
+                                    ))
+                                    updateNotification(isPaused = false, isThermal = isThermalThrottled())
+                                } else if (!isDestroyed && desiredTrackingEnabled && gen == lifecycleGeneration) {
+                                    publishState(_state.value.copy(
+                                        isRunning = false,
+                                        isPaused = false,
+                                        actualState = TrackingState.WAITING_FOR_CAMERA,
+                                        desiredTrackingEnabled = true,
+                                        generation = gen,
+                                        reason = "camera-rebind-failed",
+                                    ))
+                                    isCameraConflictPaused = true
+                                    scheduleCameraRetryLocked(gen)
+                                    updateNotification(isPaused = false, isWaiting = true)
                                 }
                             }
                         }
@@ -1084,8 +1150,11 @@ class CameraService : LifecycleService() {
         if (isDestroyed || !desiredTrackingEnabled || generation != lifecycleGeneration) return
         if (userPaused || systemPaused || thermalPaused) return
         if (cameraRetryJob?.isActive == true) return
+        val attempt = cameraRetryAttempt.coerceIn(0, 4)
+        val backoffMs = (CAMERA_RETRY_BASE_MS * (1L shl attempt)).coerceAtMost(30_000L)
+        cameraRetryAttempt = (attempt + 1).coerceAtMost(4)
         cameraRetryJob = serviceScope.launch {
-            delay(CAMERA_RETRY_BASE_MS)
+            delay(backoffMs)
             lifecycleMutex.withLock {
                 if (isDestroyed || !desiredTrackingEnabled || generation != lifecycleGeneration) return@withLock
                 if (userPaused || systemPaused || thermalPaused) return@withLock
@@ -1112,6 +1181,7 @@ class CameraService : LifecycleService() {
                     attemptCameraBindLocked(generation)
                     if (isDestroyed || !desiredTrackingEnabled || generation != lifecycleGeneration) return@withLock
                     if (cameraBound) {
+                        cameraRetryAttempt = 0
                         isCameraConflictPaused = false
                         acceptingFrames = true
                         lastFrameTimestampMs = 0L
@@ -1152,17 +1222,9 @@ class CameraService : LifecycleService() {
         }
         return try {
             val provider = cameraProvider
-                ?: withContext(Dispatchers.Default) {
-                    // Fix (verified R7): the blocking .get() used to wait
-                    // forever for a hung camera provider. Because every
-                    // onStartCommand action (including Stop) runs behind the
-                    // same lifecycleMutex, one hung get() bricked the whole
-                    // service — no tracking, no Stop button. Bound it; on
-                    // timeout the normal bind-failure/retry path takes over and
-                    // the mutex is released so commands keep flowing.
-                    kotlinx.coroutines.withTimeoutOrNull(5_000L) {
-                        ProcessCameraProvider.getInstance(this@CameraService).get()
-                    } ?: throw java.io.IOException("CameraProvider unavailable after 5s")
+                ?: withContext(Dispatchers.IO) {
+                    ProcessCameraProvider.getInstance(this@CameraService)
+                        .get(5_000L, TimeUnit.MILLISECONDS)
                 }
             if (isDestroyed || !desiredTrackingEnabled || expectedGeneration != lifecycleGeneration) {
                 return false
@@ -1238,11 +1300,17 @@ class CameraService : LifecycleService() {
             ).build()
         val builder = ImageAnalysis.Builder()
             .setResolutionSelector(resolutionSelector)
+            .setTargetRotation(lastOrientationRotation)
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
             .apply {
                 if (rgbaOutput) setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
             }
-        applySupportedFpsRange(builder, baseConfiguredFps)
+        val rangeTargetFps = if (autoFpsMatch && !eyeTrackingEnabled && !batterySaverEnabled) {
+            60
+        } else {
+            baseConfiguredFps
+        }
+        applySupportedFpsRange(builder, rangeTargetFps)
         return builder.build()
             .also { img ->
                 img.setAnalyzer(executor) { imageProxy -> processImageFrame(imageProxy) }
@@ -1255,6 +1323,7 @@ class CameraService : LifecycleService() {
             val ranges = cachedFpsRanges ?: return
             val selected = selectPreferredFpsRange(ranges, desiredFps) ?: return
             negotiatedSensorUpperFps = selected.upper
+            lastBoundUpperFps = selected.upper
             androidx.camera.camera2.interop.Camera2Interop.Extender(builder).setCaptureRequestOption(
                 android.hardware.camera2.CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
                 selected,
@@ -1520,6 +1589,7 @@ class CameraService : LifecycleService() {
                 state.generation != lifecycleGeneration || state.isPaused
             ) return
             val bypassDeadlineThrottle = autoFpsMatch &&
+                !eyeTrackingEnabled &&
                 !batterySaverEnabled &&
                 thermalFpsCap == null &&
                 postRecoveryFps <= 0 &&
@@ -1581,7 +1651,10 @@ class CameraService : LifecycleService() {
             if (mpImage == null) {
                 releaseOnFailure = !bitmap.isRecycled
                 val failures = ++consecutiveConversionFailures
-                if (failures == 1 || failures % 30 == 0) {
+                if (failures >= 3 && !rgbaOutputFailed) {
+                    rgbaOutputFailed = true
+                    Timber.w("RGBA runtime conversion failed %d times; next rebind will fall back to YUV", failures)
+                } else if (failures == 1 || failures % 30 == 0) {
                     Timber.w("Frame conversion failed (%d consecutive); watchdog will recover if persistent", failures)
                 }
                 PerfTelemetry.recordFrameDroppedConversion()
@@ -2022,6 +2095,7 @@ class CameraService : LifecycleService() {
                 PerfTelemetry.recordCameraLifecycle("recovered", SystemClock.elapsedRealtime())
             } else {
                 if (isDestroyed || !desiredTrackingEnabled || generation != lifecycleGeneration) return@withLock
+                isCameraConflictPaused = true
                 publishState(_state.value.copy(
                     isRunning = false,
                     actualState = TrackingState.WAITING_FOR_CAMERA,
@@ -2179,10 +2253,7 @@ class CameraService : LifecycleService() {
                 } else if (postRecoveryFps <= 0 && !isSevereThrottled()) {
                     thermalFpsCap = lightCap
                     applyConfiguredFps()
-                    // Fix (audit #14): the user must be TOLD why the cursor
-                    // suddenly feels slower, or thermal throttling reads as
-                    // "tracking quality is random".
-                    updateThermalNotification(isThermal = true)
+                    updateThermalNotification(isThermal = lightCap < configuredFps)
                 }
             }
             com.aircontrol.tracking.ThermalStatus.MODERATE -> {
