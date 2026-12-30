@@ -119,7 +119,7 @@
     <string name="settings_haptic_feedback">हैप्टिक फीडबैक</string>
     <string name="settings_cursor_speed">कर्सर स्मूदिंग</string>
     <string name="settings_cursor_smoothing_hint">ज़्यादा होने पर बिंदु स्थिर रहता है, कम होने पर वह तेज़ी से प्रतिक्रिया करता है</string>
-    <string name="settings_hold_duration">होल्ड अवधि (ड्रैग से पहले पिंच)</string>
+    <string name="settings_hold_duration">होल्ड अवधि (लॉन्ग प्रेस और ड्रैग)</string>
     <string name="settings_battery_saver">बैटरी सेवर</string>
     <string name="settings_start_on_boot">रीबूट के बाद रिज़्यूम संकेत</string>
     <string name="settings_status_pill">स्टेटस पिल</string>
@@ -196,7 +196,7 @@
     <string name="gaze_calibration_ready_title">जब आप तैयार हों</string>
     <string name="gaze_calibration_ready_body">आराम से बैठें, फ़ोन को सामान्य दूरी पर रखें और %2$d में से बिंदु %1$d को देखें। स्थिर होने पर स्टार्ट टैप करें — सत्र अपने आप शुरू नहीं होता।</string>
     <string name="gaze_calibration_start_button">कैलिब्रेशन शुरू करें</string>
-    <string name="gaze_calibration_quality">फ़िट गुणवत्ता: स्क्रीन त्रुटि लगभग %1$d%% (कम बेहतर है)</string>
+    <string name="gaze_calibration_quality">फ़िट त्रुटि: लगभग %1$d%% स्क्रीन (8%% से कम बढ़िया है)</string>
     <string name="gaze_calibration_look_at">हाइलाइट किए गए बिंदु को देखें (%1$d/%2$d)</string>
     <string name="gaze_calibration_hold_still">नज़र एकत्र की जा रही है… आँखें बिंदु पर स्थिर रखें</string>
     <string name="gaze_calibration_retry">दोबारा कोशिश करें</string>
@@ -413,7 +413,7 @@
     <string name="block_reason_face_lost">चेहरा दिखाई नहीं दे रहा</string>
     <string name="block_reason_blink_too_short">पलक बहुत तेज़ झपकी</string>
     <string name="block_reason_blink_too_long">आँखें बहुत देर बंद रहीं</string>
-    <string name="block_reason_blink_during_movement">आँखें अभी हिल रही हैं</string>
+    <string name="block_reason_blink_during_movement">नज़र स्थिर रखें, फिर पलक झपकाएँ</string>
     <string name="block_reason_waiting_for_gaze_to_settle">नज़र को स्थिर होने दें</string>
     <string name="block_reason_cursor_not_armed">कर्सर अभी तैयार नहीं</string>
     <string name="block_reason_gesture_cooldown">थोड़ा धीमे हों — कूलडाउन जारी है</string>
@@ -424,6 +424,7 @@
     <string name="block_reason_service_unavailable">एक्सेसिबिलिटी सेवा उपलब्ध नहीं</string>
     <string name="block_reason_pinch_moved_too_fast">पिंच करते समय हाथ हिल गया — थोड़ा स्थिर रखें</string>
     <string name="block_reason_protected_screen_blocked">सुरक्षित स्क्रीन: सिस्टम सुरक्षा के कारण जेस्चर अवरुद्ध</string>
+    <string name="block_reason_dwell_content_changed">टैप से पहले स्क्रीन बदल गई — ड्वेल रद्द</string>
     <string name="block_reason_generic">क्रिया अवरुद्ध</string>
 
     <!-- Zero-Latency & Production Enhancements -->
@@ -527,7 +528,7 @@
     <string name="gesture_trigger_palm_home">हथेली (होल्ड)</string>
     <string name="home_thermal_warning_title">फ़ोन गर्म हो रहा है</string>
     <string name="home_thermal_warning_moderate">फ़ोन को ठंडा रखने के लिए फ्रेम रेट कम किया गया है।</string>
-    <string name="home_thermal_warning_severe">तापमान सामान्य होने तक लो-पावर मोड (5 FPS) चालू है।</string>
+    <string name="home_thermal_warning_severe">तापमान सामान्य होने तक लो-पावर मोड (10 FPS) चालू है।</string>
     <string name="home_thermal_warning_critical">फ़ोन ठंडा होने के लिए ट्रैकिंग रोकी गई है। यह अपने आप शुरू होगी।</string>
     <string name="uptime_seconds">%1$dसे</string>
     <string name="uptime_minutes_seconds">%1$dमि %2$dसे</string>
@@ -541,4 +542,10 @@
     <string name="hud_tag_ptr">[PTR]</string>
     <string name="hud_tag_hold">[होल्ड]</string>
     <string name="calibration_unmeasured">—</string>
+    <string name="status_pill_eye_active">● आँख सक्रिय</string>
+    <string name="gaze_calibration_head_still_tip">सिर स्थिर रखें — केवल आँखें घुमाएँ।</string>
+    <string name="settings_hand_only_note">केवल हाथ ट्रैकिंग के लिए</string>
+    <string name="settings_blink_window_dynamic_subtitle">%1$d ms से %2$d ms की पलक क्लिक करेगी (कम = तेज़, ज़्यादा = गलत क्लिक कम)</string>
+    <string name="home_open_gaze_calibration">आई ट्रैकिंग कैलिब्रेट करें</string>
+    <string name="home_eye_mode_no_hand">आई कर्सर सक्रिय · जेस्चर के लिए हाथ दिखाएँ</string>
 </resources>

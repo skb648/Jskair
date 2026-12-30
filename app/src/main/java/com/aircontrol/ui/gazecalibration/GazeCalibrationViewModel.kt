@@ -11,6 +11,8 @@ import com.aircontrol.tracking.CalibrationTargets
 import com.aircontrol.tracking.FaceTracker
 import com.aircontrol.tracking.GazeCalibration
 import com.aircontrol.tracking.GazeCalibrationFeatureSchema
+import com.aircontrol.tracking.GazeEligibilityPolicy
+import com.aircontrol.tracking.GazeUncertainty
 import com.aircontrol.tracking.PersonalizedGazeCalibrationFitter
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -78,6 +80,7 @@ class GazeCalibrationViewModel @Inject constructor(
     private var activePointJob: kotlinx.coroutines.Job? = null
     private var prereqJob: kotlinx.coroutines.Job? = null
     private var collectSessionGen = 0L
+    @Volatile private var isFinishingFit = false
 
     override fun onCleared() {
         activePointJob?.cancel()
@@ -212,11 +215,30 @@ class GazeCalibrationViewModel @Inject constructor(
                     faceTracker.gazeObservations.collect { obs ->
                         if (!obs.faceDetected) return@collect
                         faceFrames++
-                        if (obs.quality >= CALIBRATION_RAW_MIN_QUALITY && obs.ear > CALIBRATION_MIN_OPEN_EAR) {
+                        val canUseForRaw = obs.quality >= CALIBRATION_RAW_MIN_QUALITY &&
+                            obs.ear > CALIBRATION_MIN_OPEN_EAR &&
+                            obs.poseValid
+                        if (canUseForRaw) {
                             rawSumX += obs.rawX
                             rawSumY += obs.rawY
                             qualifiedFrames++
                         }
+                        val eligibilityOk = GazeEligibilityPolicy.calibrationEligible(
+                            u = GazeUncertainty(
+                                faceDetected = obs.faceDetected,
+                                eyeQuality = obs.quality,
+                                binocularAgreement = obs.binocularAgreement,
+                                poseConfidence = obs.poseConfidence,
+                                headAngleDeg = null,
+                                poseValid = obs.poseValid,
+                                modelQuality = null,
+                                modelAbsent = true,
+                                eyesUsed = 2,
+                                rollDeg = null,
+                            ),
+                            eyeOpenness = obs.ear,
+                        )
+                        if (!eligibilityOk) return@collect
                         val vector = obs.featureVector ?: return@collect
                         val sample = CalibrationSample.acceptOrNull(
                             target = target,
@@ -235,7 +257,19 @@ class GazeCalibrationViewModel @Inject constructor(
                 }
                 if (samples.size >= TARGET_SAMPLE_GOAL) activeCollectJob.cancel()
 
+                // Scale collection timeout adaptively when a slow device hasn't gathered enough frames yet.
+                val startWaitMs = System.currentTimeMillis()
                 withTimeoutOrNull(COLLECT_WINDOW_MS) { activeCollectJob.join() }
+                if (samples.size < MIN_SAMPLES_PER_TARGET && faceFrames > 0) {
+                    val elapsedSec = ((System.currentTimeMillis() - startWaitMs) / 1000.0).coerceAtLeast(0.5)
+                    val observedFps = faceFrames / elapsedSec
+                    if (observedFps < 15.0 && activeCollectJob.isActive) {
+                        val extraMs = ((MIN_SAMPLES_PER_TARGET - samples.size) / observedFps.coerceAtLeast(4.0) * 1500.0)
+                            .toLong()
+                            .coerceIn(500L, 2_500L)
+                        withTimeoutOrNull(extraMs) { activeCollectJob.join() }
+                    }
+                }
                 activeCollectJob.cancel()
                 withTimeoutOrNull(500L) { activeCollectJob.join() }
                 if (gen != collectSessionGen) return@launch
@@ -262,7 +296,12 @@ class GazeCalibrationViewModel @Inject constructor(
 
                 val next = index + 1
                 if (next >= CalibrationTargets.ALL.size) {
-                    finishCalibration()
+                    isFinishingFit = true
+                    try {
+                        finishCalibration()
+                    } finally {
+                        isFinishingFit = false
+                    }
                 } else {
                     _uiState.value = _uiState.value.copy(
                         currentPointIndex = next,
@@ -297,19 +336,21 @@ class GazeCalibrationViewModel @Inject constructor(
 
         val centroids = rawGazeAverages.toList()
         if (centroids.size >= 2) {
-            var spread = 0f
+            var spreadX = 0f
+            var spreadY = 0f
             for (i in centroids.indices) {
                 for (j in i + 1 until centroids.size) {
-                    val dx = (centroids[i].first - centroids[j].first).toDouble()
-                    val dy = (centroids[i].second - centroids[j].second).toDouble()
-                    spread = maxOf(spread, kotlin.math.hypot(dx, dy).toFloat())
+                    spreadX = maxOf(spreadX, kotlin.math.abs(centroids[i].first - centroids[j].first))
+                    spreadY = maxOf(spreadY, kotlin.math.abs(centroids[i].second - centroids[j].second))
                 }
             }
-            if (spread < MIN_TARGET_SIGNAL_SPREAD) {
+            if (spreadX < MIN_TARGET_SIGNAL_SPREAD_X || spreadY < MIN_TARGET_SIGNAL_SPREAD_Y) {
                 Timber.w(
-                    "Calibration gaze signal spread %.4f < %.4f — eyes did not track the targets; rejecting session",
-                    spread,
-                    MIN_TARGET_SIGNAL_SPREAD,
+                    "Calibration gaze signal spread x=%.4f (min %.4f) y=%.4f (min %.4f) — rejecting session",
+                    spreadX,
+                    MIN_TARGET_SIGNAL_SPREAD_X,
+                    spreadY,
+                    MIN_TARGET_SIGNAL_SPREAD_Y,
                 )
                 _uiState.value = _uiState.value.copy(isCollecting = false, error = GazeCalibrationError.FIT_FAILED)
                 return
@@ -321,7 +362,7 @@ class GazeCalibrationViewModel @Inject constructor(
         val fit = withContext(Dispatchers.Default) {
             PersonalizedGazeCalibrationFitter.fit(
                 rawSamples = samplesSnapshot,
-                regularization = 1e-2,
+                regularization = PERSONALIZED_RIDGE_REGULARIZATION,
                 transformSignature = GazeCalibrationFeatureSchema.TRANSFORM_SIGNATURE,
                 screenWidthPx = fullScreenW,
                 screenHeightPx = fullScreenH,
@@ -350,6 +391,9 @@ class GazeCalibrationViewModel @Inject constructor(
                 settingsRepository.updatePersonalizedGazeCalibration("")
                 savedP95 = null
             }
+        } else if (fit.isSuccess && fit.model != null) {
+            // Clear any stale affine calibration so a fresh personalized fit never mixes with old affine fallback.
+            settingsRepository.updateGazeCalibration("")
         }
 
         if (anySaved) {
@@ -479,7 +523,7 @@ class GazeCalibrationViewModel @Inject constructor(
 
     /** Pauses active point collection when the user leaves the screen. */
     fun pauseCollection() {
-        if (!_uiState.value.isCollecting) return
+        if (!_uiState.value.isCollecting || isFinishingFit) return
         activePointJob?.cancel()
         activePointJob = null
         collectSessionGen++
@@ -544,8 +588,11 @@ class GazeCalibrationViewModel @Inject constructor(
         private const val CALIBRATION_RAW_MIN_QUALITY = 0.45f
         private const val CALIBRATION_MIN_OPEN_EAR = 0.16f
 
-        // Fix (audit #2): minimum pairwise spread of per-target raw-gaze
-        // centroids for the session to carry any target information at all.
-        private const val MIN_TARGET_SIGNAL_SPREAD = 0.05f
+        // Stronger ridge penalty prevents overfitting collinear iris/head-pose features on 9 targets.
+        private const val PERSONALIZED_RIDGE_REGULARIZATION = 0.5
+
+        // Separate horizontal and vertical raw-gaze spread minimums so 1D-only motion is rejected.
+        private const val MIN_TARGET_SIGNAL_SPREAD_X = 0.04f
+        private const val MIN_TARGET_SIGNAL_SPREAD_Y = 0.03f
     }
 }

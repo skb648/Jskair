@@ -93,6 +93,7 @@ fun HomeScreen(
     onNavigateToOnboarding: () -> Unit,
     onNavigateToDebug: () -> Unit,
     onNavigateToCustomGesture: () -> Unit = {},
+    onNavigateToGazeCalibration: () -> Unit = {},
     viewModel: HomeViewModel = hiltViewModel(),
 ) {
     val preferences by viewModel.userPreferences.collectAsStateWithLifecycle()
@@ -397,6 +398,7 @@ fun HomeScreen(
                                 serviceState == ServiceState.OFF -> stringResource(R.string.home_service_inactive)
                                 serviceState == ServiceState.PAUSED -> stringResource(R.string.home_status_paused)
                                 handDetected -> stringResource(R.string.home_hand_detected)
+                                preferences.eyeTrackingEnabled && gazeTracking -> stringResource(R.string.home_eye_mode_no_hand)
                                 else -> stringResource(R.string.home_no_hand)
                             },
                             style = MaterialTheme.typography.bodySmall,
@@ -604,6 +606,37 @@ fun HomeScreen(
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+
+            if (preferences.eyeTrackingEnabled) {
+                Spacer(modifier = Modifier.height(Dimens.spacing12))
+                FilledTonalButton(
+                    onClick = {
+                        pressHaptic()
+                        onNavigateToGazeCalibration()
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(Dimens.buttonHeight),
+                    shape = RoundedCornerShape(Dimens.buttonCornerRadius),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Mouse,
+                        contentDescription = null,
+                        modifier = Modifier.size(Dimens.iconMedium),
+                    )
+                    Spacer(modifier = Modifier.width(Dimens.spacing8))
+                    Text(
+                        text = stringResource(R.string.home_open_gaze_calibration),
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Spacer(modifier = Modifier.weight(1f))
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
 
             if (BuildConfig.DEBUG) {

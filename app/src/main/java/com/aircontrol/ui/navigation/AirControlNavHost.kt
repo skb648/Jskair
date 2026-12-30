@@ -81,6 +81,9 @@ fun AirControlNavHost(
                 onNavigateToCustomGesture = {
                     navController.navigate(AirControlRoute.CustomGesture.route)
                 },
+                onNavigateToGazeCalibration = {
+                    navController.navigate(AirControlRoute.GazeCalibration.route)
+                },
             )
         }
         composable(AirControlRoute.GestureMap.route) {

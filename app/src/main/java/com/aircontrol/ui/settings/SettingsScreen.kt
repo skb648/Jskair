@@ -284,6 +284,12 @@ fun SettingsScreen(
 
             SettingSliderCard(
                 title = stringResource(R.string.settings_cursor_speed),
+                subtitle = if (preferences.eyeTrackingEnabled) {
+                    stringResource(R.string.settings_cursor_smoothing_hint) + " · " +
+                        stringResource(R.string.settings_hand_only_note)
+                } else {
+                    stringResource(R.string.settings_cursor_smoothing_hint)
+                },
                 valueLabel = stringResource(R.string.settings_percent_value, cursorSpeed.toInt()),
                 value = cursorSpeed,
                 onValueChange = { isDraggingCursorSpeed = true; cursorSpeed = it },
@@ -382,7 +388,12 @@ fun SettingsScreen(
 
             SettingSwitchRow(
                 title = stringResource(R.string.settings_sit_back_mode),
-                subtitle = stringResource(R.string.settings_sit_back_mode_subtitle),
+                subtitle = if (preferences.eyeTrackingEnabled) {
+                    stringResource(R.string.settings_sit_back_mode_subtitle) + " · " +
+                        stringResource(R.string.settings_hand_only_note)
+                } else {
+                    stringResource(R.string.settings_sit_back_mode_subtitle)
+                },
                 checked = preferences.sitBackMode,
                 onCheckedChange = { tickHaptic(); viewModel.updateSitBackMode(it) },
             )
@@ -555,7 +566,9 @@ fun SettingsScreen(
             // Fix (audit #12): a saved calibration can silently go stale when
             // position/lighting/glasses change — tell the user recalibrating is
             // the fix instead of leaving them with "tracking got worse".
-            if (preferences.personalizedGazeCalibration.isNotBlank()) {
+            if (preferences.personalizedGazeCalibration.isNotBlank() ||
+                preferences.gazeCalibration.isNotBlank()
+            ) {
                 Spacer(modifier = Modifier.height(Dimens.spacing4))
                 Text(
                     text = stringResource(R.string.settings_gaze_recalibrate_hint),
@@ -575,11 +588,14 @@ fun SettingsScreen(
 
             Spacer(modifier = Modifier.height(Dimens.spacing8))
 
-            // Fix A10: tunable blink window — the fixed 300ms minimum forced an
-            // unnaturally slow blink; now the user picks what feels natural.
+            // Fix A10: tunable blink window — show exact active [min..max] ms range.
             SettingSliderCard(
                 title = stringResource(R.string.settings_blink_window),
-                subtitle = stringResource(R.string.settings_blink_window_subtitle),
+                subtitle = stringResource(
+                    R.string.settings_blink_window_dynamic_subtitle,
+                    blinkWindow.toInt(),
+                    blinkWindow.toInt() + 500,
+                ),
                 valueLabel = stringResource(R.string.settings_duration_ms_value, blinkWindow.toInt()),
                 value = blinkWindow,
                 enabled = preferences.blinkClickEnabled,

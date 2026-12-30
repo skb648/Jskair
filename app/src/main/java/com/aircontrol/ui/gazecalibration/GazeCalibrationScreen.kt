@@ -14,7 +14,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -145,18 +146,24 @@ fun GazeCalibrationScreen(
                 isCollecting = state.isCollecting,
                 reducedMotion = reducedMotion,
             )
-            // Keep Back clear of both TOP_LEFT and TOP_RIGHT calibration targets.
-            IconButton(
+            // Keep Back clear of top calibration dots and the top-center target (x=0.5, y=0.1).
+            TextButton(
                 onClick = onNavigateBack,
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(top = 8.dp),
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 12.dp),
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = stringResource(R.string.content_description_navigate_back),
-                    tint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.72f),
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = stringResource(R.string.content_description_navigate_back),
+                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.72f),
+                    style = MaterialTheme.typography.labelLarge,
                 )
             }
         }
@@ -280,6 +287,7 @@ fun GazeCalibrationScreen(
                         pointIndex = state.currentPointIndex,
                         totalPoints = state.totalPoints,
                         onStart = { viewModel.startCollection() },
+                        onResetSaved = { showClearConfirm = true },
                     )
                 }
             }
@@ -308,6 +316,7 @@ private fun ReadyGate(
     pointIndex: Int,
     totalPoints: Int,
     onStart: () -> Unit,
+    onResetSaved: () -> Unit,
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -326,9 +335,23 @@ private fun ReadyGate(
             textAlign = TextAlign.Center,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Spacer(modifier = Modifier.height(28.dp))
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(
+            text = stringResource(R.string.gaze_calibration_head_still_tip),
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.Center,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        Spacer(modifier = Modifier.height(24.dp))
         Button(onClick = onStart) {
             Text(stringResource(R.string.gaze_calibration_start_button))
+        }
+        TextButton(
+            onClick = onResetSaved,
+            modifier = Modifier.padding(top = 8.dp),
+        ) {
+            Text(stringResource(R.string.gaze_calibration_clear))
         }
     }
 }
@@ -379,27 +402,28 @@ private fun CalibrationCanvas(
             // Prominently draw the single active fixation target
             if (pointIndex in offsets.indices) {
                 val activeOffset = offsets[pointIndex]
-                val baseRadius = 20.dp.toPx()
+                val outerRadius = 14.dp.toPx()
 
-                // Pulsing lock ring around active target
+                // Subtle pulsing outer lock ring
                 drawCircle(
-                    color = if (isCollecting) successColor.copy(alpha = 0.4f) else primaryColor.copy(alpha = 0.35f),
-                    radius = baseRadius * pulseScale,
+                    color = if (isCollecting) successColor.copy(alpha = 0.35f) else primaryColor.copy(alpha = 0.30f),
+                    radius = outerRadius * pulseScale,
                     center = activeOffset,
-                    style = Stroke(width = 3.dp.toPx()),
+                    style = Stroke(width = 2.dp.toPx()),
                 )
 
-                // Outer bullseye circle
+                // Tight bullseye ring keeps the user's fovea anchored accurately
                 drawCircle(
                     color = if (isCollecting) successColor else primaryColor,
-                    radius = baseRadius,
+                    radius = outerRadius,
                     center = activeOffset,
+                    style = Stroke(width = 2.5.dp.toPx()),
                 )
 
-                // High contrast white center pupil
+                // Pinpoint 6dp core dot (radius 3dp)
                 drawCircle(
-                    color = Color.White,
-                    radius = 6.dp.toPx(),
+                    color = if (isCollecting) successColor else primaryColor,
+                    radius = 3.dp.toPx(),
                     center = activeOffset,
                 )
             }
