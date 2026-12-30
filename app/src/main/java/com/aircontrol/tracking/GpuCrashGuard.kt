@@ -23,7 +23,7 @@ internal class GpuCrashGuard(context: Context, private val key: String) {
 
     val isBlocked: Boolean
         get() = prefs?.getBoolean("${key}_blocked", false) == true &&
-            prefs.getInt("${key}_blocked_version", com.aircontrol.BuildConfig.VERSION_CODE) == com.aircontrol.BuildConfig.VERSION_CODE
+            prefs.getInt("${key}_blocked_version", -1) == com.aircontrol.BuildConfig.VERSION_CODE
 
     /** Returns true if a GPU attempt is allowed now. */
     fun beforeGpuAttempt(): Boolean {

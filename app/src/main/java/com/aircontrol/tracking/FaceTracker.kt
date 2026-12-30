@@ -181,16 +181,15 @@ class FaceTrackerImpl @Inject constructor(
     }
 
     override fun processFrame(mpImage: MPImage, timestampMs: Long, onConsumed: (() -> Unit)?): Boolean {
-        val nowMs = android.os.SystemClock.elapsedRealtime()
-        val reservationToken = inFlight.tryReserve(nowMs) ?: run {
-            onConsumed?.invoke()
-            return false
-        }
         if (isClosing || !_isInitialized || isRecycledBitmapImage(mpImage)) {
             if (_isInitialized && !isClosing) {
                 Timber.e("Refusing recycled bitmap MPImage in FaceTracker to avoid native crash")
             }
-            inFlight.release(reservationToken)
+            onConsumed?.invoke()
+            return false
+        }
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        val reservationToken = inFlight.tryReserve(nowMs) ?: run {
             onConsumed?.invoke()
             return false
         }
@@ -663,7 +662,7 @@ class FaceTrackerImpl @Inject constructor(
         private const val MIN_TRACKING_CONFIDENCE = 0.5f
         private const val HEAD_POSE_COMPENSATION_FACTOR = 0.0035f
 
-        /** `PersonalizedGazeCalibrationFitter.WORST_TARGET_MAX_NORMALIZED_ERROR`, in words. */
+        /** Matches GazeEligibilityPolicy normalization ceiling (fitter accepts <= 0.085). */
         private const val WORST_ACCEPTED_P95_ERROR = 0.10
     }
 }

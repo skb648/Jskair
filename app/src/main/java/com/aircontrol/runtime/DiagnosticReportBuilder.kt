@@ -78,22 +78,24 @@ object DiagnosticReportBuilder {
         appendLine("Frames: processed=${snapshot.framesProcessed} dropThrottle=${snapshot.framesDroppedThrottle} dropBackpressure=${snapshot.framesDroppedBackpressure} dropConv=${snapshot.framesDroppedConversion} shedStale=${snapshot.handFramesShedStale}")
         appendLine("Health: handRefusals=${snapshot.handRefusals} faceRefusals=${snapshot.faceRefusals} expiredRes=${snapshot.expiredReservations} ownViol=${snapshot.frameOwnershipViolations} camUnavail=${snapshot.cameraUnavailable} watchdog=${snapshot.watchdogActions} camRestarts=${snapshot.cameraRestarts} camFail=${snapshot.cameraOpenFailures} exceptions=${snapshot.pipelineExceptions}")
         appendLine()
-        appendLine("--- Recent Telemetry Events (latest ${snapshot.events.takeLast(20).size}) ---")
-        if (snapshot.events.isEmpty()) {
+        val latestEvents = snapshot.events.takeLast(20).asReversed()
+        appendLine("--- Recent Telemetry Events (latest ${latestEvents.size}) ---")
+        if (latestEvents.isEmpty()) {
             appendLine("(empty)")
         } else {
-            snapshot.events.takeLast(20).forEach { appendLine(it) }
+            latestEvents.forEach { appendLine(it) }
         }
         appendLine()
-        appendLine("--- Recent StageLog (latest ${stageRecords.take(20).size}) ---")
-        if (stageRecords.isEmpty()) {
+        val latestStages = stageRecords.take(20)
+        appendLine("--- Recent StageLog (latest ${latestStages.size}) ---")
+        if (latestStages.isEmpty()) {
             appendLine("(empty)")
         } else {
-            stageRecords.take(20).forEach { appendLine(it.format()) }
+            latestStages.forEach { appendLine(it.format()) }
         }
     }
 
-    fun shareReport(context: Context) {
+    fun shareReport(context: Context): Boolean {
         val report = buildTextReport(context)
         val send = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
@@ -103,6 +105,6 @@ object DiagnosticReportBuilder {
         val chooser = Intent.createChooser(send, context.getString(R.string.settings_export_diagnostics)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        runCatching { context.startActivity(chooser) }
+        return runCatching { context.startActivity(chooser); true }.getOrDefault(false)
     }
 }

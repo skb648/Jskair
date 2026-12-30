@@ -45,7 +45,8 @@ object GazeEligibilityPolicy {
     const val VISIBLE_HEAD_LIMIT_DEG = 60f
     const val ACTION_ROLL_LIMIT_DEG = 45f
     const val VISIBLE_ROLL_LIMIT_DEG = 60f
-    const val MODEL_QUALITY_FLOOR = 0.15f
+    // 0.14f accommodates IEEE-754 rounding at p95=0.085 (0.14999998f) while rejecting <=0.10f models.
+    const val MODEL_QUALITY_FLOOR = 0.14f
     const val BINOCULAR_DISAGREEMENT_FLOOR = 0.25f
     const val CALIBRATION_MIN_EAR = 0.16f
     const val CALIBRATION_AGREEMENT = 0.5f

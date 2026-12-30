@@ -313,16 +313,23 @@ object PerfTelemetry {
     @Synchronized
     fun recordPipelineException(stage: String, exceptionType: String, nowMs: Long = -1L) {
         pipelineExceptions++
-        val ts = if (nowMs >= 0L) nowMs else System.nanoTime() / 1_000_000L
+        val ts = if (nowMs >= 0L) nowMs else android.os.SystemClock.elapsedRealtime()
         addEvent("pipeline-error:$stage:$exceptionType", ts)
     }
 
-    /** Clears inter-frame interval baselines on pause so resume never records a giant idle gap. */
+    /** Clears inter-frame interval baselines and FPS rings on pause so resume/paused UI stays accurate. */
     @Synchronized
     fun onTrackingPaused() {
         lastFrameAtMs = -1L
         lastHandResultAtMs = -1L
         lastFaceResultAtMs = -1L
+        frameIntervalCount = 0
+        frameIntervalWrite = 0
+        lastActualFps = 0f
+        handResultIntervalCount = 0
+        handResultIntervalWrite = 0
+        faceResultIntervalCount = 0
+        faceResultIntervalWrite = 0
     }
 
     @Synchronized

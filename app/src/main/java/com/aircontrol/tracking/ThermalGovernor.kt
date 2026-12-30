@@ -46,15 +46,18 @@ class ThermalGovernor(
             return null
         }
         val worsening = raw.ordinal > applied.ordinal
-        if (pending != raw) {
+        val pendingMatchesDirection = pending != null &&
+            ((pending!!.ordinal > applied.ordinal) == worsening)
+        if (!pendingMatchesDirection) {
             pending = raw
             pendingCount = 1
         } else {
+            pending = raw
             pendingCount++
         }
         val required = if (worsening) worsenConfirmSamples else relaxConfirmSamples
         if (pendingCount < required) return null
-        if (!worsening && (nowMs - lastWorsenAtMs) in 0L until relaxCooldownMs) {
+        if (!worsening && lastWorsenAtMs > 0L && (nowMs - lastWorsenAtMs) in 0L until relaxCooldownMs) {
             pending = null
             pendingCount = 0
             return null
