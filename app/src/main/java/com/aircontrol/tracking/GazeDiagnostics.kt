@@ -115,6 +115,7 @@ class GazeDiagnostics(capacity: Int = DEFAULT_CAPACITY) {
     private var maxSmoothingDisplacement = 0f
     private var sumSmoothingDisplacement = 0.0
     private var displacementSamples = 0
+    private var lastRecordedDisplacement = -1f
 
     @Volatile
     private var lastReason: RejectionReason = RejectionReason.CURSOR_UPDATED
@@ -124,18 +125,22 @@ class GazeDiagnostics(capacity: Int = DEFAULT_CAPACITY) {
             ring[writeIndex] = sample
             lastRecordedIndex = writeIndex
             lastRecordedTimestampMs = sample.timestampMs
+            lastRecordedDisplacement = -1f
             writeIndex = (writeIndex + 1) % capacity
             if (filled < capacity) filled++
             counters[sample.rejectionReason.ordinal]++
             lastReason = sample.rejectionReason
             val dx = sample.smoothingOutputX - sample.smoothingInputX
             val dy = sample.smoothingOutputY - sample.smoothingInputY
-            if (sample.rejectionReason.movedCursor || sample.rejectionReason == RejectionReason.SMOOTHING_HELD) {
+            if ((sample.rejectionReason.movedCursor || sample.rejectionReason == RejectionReason.SMOOTHING_HELD) &&
+                (dx != 0f || dy != 0f)
+            ) {
                 val d = hypot(dx.toDouble(), dy.toDouble()).toFloat()
                 if (d.isFinite()) {
                     maxSmoothingDisplacement = max(maxSmoothingDisplacement, d)
                     sumSmoothingDisplacement += d
                     displacementSamples++
+                    lastRecordedDisplacement = d
                 }
             }
         }
@@ -179,12 +184,18 @@ class GazeDiagnostics(capacity: Int = DEFAULT_CAPACITY) {
         if (counters[prevOrdinal] > 0) counters[prevOrdinal]--
         counters[reason.ordinal]++
         lastReason = reason
+        if (lastRecordedDisplacement >= 0f && displacementSamples > 0) {
+            sumSmoothingDisplacement = (sumSmoothingDisplacement - lastRecordedDisplacement).coerceAtLeast(0.0)
+            displacementSamples--
+            lastRecordedDisplacement = -1f
+        }
         if (reason.movedCursor || reason == RejectionReason.SMOOTHING_HELD) {
             val d = hypot((smoothingOutputX - smoothingInputX).toDouble(), (smoothingOutputY - smoothingInputY).toDouble()).toFloat()
             if (d.isFinite()) {
                 maxSmoothingDisplacement = max(maxSmoothingDisplacement, d)
                 sumSmoothingDisplacement += d
                 displacementSamples++
+                lastRecordedDisplacement = d
             }
         }
         true

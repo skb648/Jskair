@@ -187,7 +187,8 @@ class CameraService : LifecycleService() {
         @Volatile private var pendingTeardown: kotlinx.coroutines.Job? = null
         private const val TEARDOWN_WAIT_MS = 3_000L
         private const val ORIENTATION_HYSTERESIS_DEG = 10
-        private const val SEVERE_FPS_CAP = 5
+        private const val SEVERE_FPS_CAP = 10
+        private const val HYBRID_HAND_INTERVAL_MS = 95L
 
         /**
          * Selects the best Camera2 AE target FPS range for [desiredFps].
@@ -301,6 +302,7 @@ class CameraService : LifecycleService() {
     @Volatile private var configuredFps = 24 // match UserPreferences default (fix #55)
     @Volatile private var eyeTrackingEnabled = false
     @Volatile private var eyeOnlyMode = false
+    @Volatile private var lastHybridHandSubmitMs: Long = 0L
     @Volatile private var autoFpsMatch = false
     @Volatile private var batterySaverEnabled = false
     @Volatile private var negotiatedSensorUpperFps: Int? = null
@@ -1026,6 +1028,7 @@ class CameraService : LifecycleService() {
         systemPaused = false
         _userPaused.value = false
         lastFrameTimestampMs = 0L
+        lastHybridHandSubmitMs = 0L
         lastProcessedFrameMs = SystemClock.elapsedRealtime()
         consecutiveConversionFailures.set(0)
         publishState(_state.value.copy(
@@ -1351,7 +1354,11 @@ class CameraService : LifecycleService() {
             .setResolutionStrategy(
                 ResolutionStrategy(
                     android.util.Size(targetW, targetH),
-                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER,
+                    if (eyeTrackingEnabled) {
+                        ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                    } else {
+                        ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
+                    },
                 )
             ).build()
         val builder = ImageAnalysis.Builder()
@@ -1654,7 +1661,7 @@ class CameraService : LifecycleService() {
                 state.generation != lifecycleGeneration || state.isPaused
             ) return
             val bypassDeadlineThrottle = autoFpsMatch &&
-                !eyeTrackingEnabled &&
+                (!eyeTrackingEnabled || (negotiatedSensorUpperFps ?: 30) <= 35) &&
                 !batterySaverEnabled &&
                 thermalFpsCap == null &&
                 postRecoveryFps <= 0 &&
@@ -1687,7 +1694,8 @@ class CameraService : LifecycleService() {
             // Gate CPU bitmap allocation/conversion on tracker availability so backpressured
             // frames never pay for toBitmap()/drawBitmap() only to be refused by InFlightGate.
             val eyeChannelWanted = eyeTrackingEnabled && ::faceTracker.isInitialized && faceTracker.isInitialized()
-            val handChannelWanted = !eyeOnlyMode || !eyeChannelWanted
+            val hybridHandDue = startMs - lastHybridHandSubmitMs >= HYBRID_HAND_INTERVAL_MS
+            val handChannelWanted = !eyeOnlyMode || !eyeChannelWanted || hybridHandDue
             val handReady = handChannelWanted && !handTracker.inFlightStats(startMs).busy
             val eyeReady = eyeChannelWanted && !faceTracker.inFlightStats(startMs).busy
             if (!handReady && !eyeReady) {
@@ -1778,6 +1786,9 @@ class CameraService : LifecycleService() {
             handedOff = true
 
             if (handReady) {
+                if (eyeOnlyMode && eyeChannelWanted) {
+                    lastHybridHandSubmitMs = startMs
+                }
                 ownership.markSubmitted(com.aircontrol.tracking.FrameOwnership.Consumer.HAND)
                 try {
                     handTracker.processFrame(mpImage, startMs) {
@@ -2335,7 +2346,14 @@ class CameraService : LifecycleService() {
                 }
             }
             com.aircontrol.tracking.ThermalStatus.LIGHT -> {
-                val lightCap = minOf(configuredFps, if (configuredFps >= 30) 24 else 15)
+                val lightCap = minOf(
+                    configuredFps,
+                    when {
+                        configuredFps >= 30 -> 24
+                        configuredFps >= 20 -> 18
+                        else -> 15
+                    },
+                )
                 if (thermalPaused) {
                     beginThermalRecoveryIfPaused(targetCapAfterRamp = lightCap)
                 } else if (postRecoveryFps <= 0) {
@@ -2353,7 +2371,7 @@ class CameraService : LifecycleService() {
                     configuredFps,
                     when {
                         configuredFps >= 30 -> 15
-                        configuredFps >= 15 -> 10
+                        configuredFps >= 15 -> 12
                         else -> SEVERE_FPS_CAP
                     },
                 )
