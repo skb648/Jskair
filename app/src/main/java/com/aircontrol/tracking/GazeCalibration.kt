@@ -56,6 +56,7 @@ class GazeCalibration(
     companion object {
         val UNAVAILABLE = GazeCalibration(FloatArray(0))
         private const val MAX_COEFF_MAGNITUDE = 1e4f
+        private const val MAX_AFFINE_GAIN = 25f
         private const val V2_PREFIX = "v2:"
 
         fun fromFloatArray(coeffs: FloatArray?): GazeCalibration =
@@ -113,6 +114,14 @@ class GazeCalibration(
             )
             require(fitted.all { it.isFinite() && kotlin.math.abs(it) <= MAX_COEFF_MAGNITUDE }) {
                 "gaze calibration produced invalid coefficients"
+            }
+            require(
+                kotlin.math.abs(fitted[0]) <= MAX_AFFINE_GAIN &&
+                    kotlin.math.abs(fitted[1]) <= MAX_AFFINE_GAIN &&
+                    kotlin.math.abs(fitted[3]) <= MAX_AFFINE_GAIN &&
+                    kotlin.math.abs(fitted[4]) <= MAX_AFFINE_GAIN,
+            ) {
+                "gaze calibration gain out of plausible range"
             }
             return GazeCalibration(fitted)
         }

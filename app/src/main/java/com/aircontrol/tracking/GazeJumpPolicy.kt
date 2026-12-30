@@ -51,6 +51,11 @@ class GazeJumpPolicy(
                 heldCount++
                 return Decision(JumpOutcome.HOLD, predictedX, predictedY, evidence = null, continued = false)
             }
+            if (heldFrames >= maxHoldFrames) {
+                heldFrames = 0
+                accept(predictedX, predictedY, 0f, 0f, timestampMs)
+                return Decision(JumpOutcome.REPRIME, predictedX, predictedY, null)
+            }
             heldFrames++
             heldCount++
             return Decision(JumpOutcome.HOLD, lastAcceptedX, lastAcceptedY, evidence = null, continued = false)
@@ -176,7 +181,7 @@ class GazeJumpPolicy(
         const val CONTINUATION_MAX_MS = 60L
         const val MIN_CONTINUATION_TRAVEL = 0.001f
         const val NO_CLOCK = Long.MIN_VALUE
-        const val SCREEN_TRAVEL_PER_IRIS_UNIT = 0.4f
+        const val SCREEN_TRAVEL_PER_IRIS_UNIT = 1.2f
         const val JUMP_TOLERANCE = 1.5f
     }
 }

@@ -245,8 +245,13 @@ object EyeFeatureExtractor {
         var radiusSum = 0.0
         var radiusMin = Float.POSITIVE_INFINITY
         var radiusMax = Float.NEGATIVE_INFINITY
+        var ringSumX = 0.0
+        var ringSumY = 0.0
         for (ringIndex in ring.indices) {
-            val radius = distance(p(ring[ringIndex]), iris)
+            val rp = p(ring[ringIndex])
+            ringSumX += rp.x.toDouble()
+            ringSumY += rp.y.toDouble()
+            val radius = distance(rp, iris)
             if (!radius.isFinite()) return null
             radiusSum += radius.toDouble()
             if (radius < radiusMin) radiusMin = radius
@@ -254,6 +259,14 @@ object EyeFeatureExtractor {
         }
         val irisRadiusAverage = (radiusSum / ring.size).toFloat()
         if (!irisRadiusAverage.isFinite() || irisRadiusAverage <= EPSILON) return null
+        val ringCenter = PointPx((ringSumX / ring.size).toFloat(), (ringSumY / ring.size).toFloat())
+        // Fuse center with ring centroid only when ring points sit symmetrically around iris center
+        // (reduces sub-pixel noise in real MediaPipe meshes without distorting asymmetric test fixtures).
+        val fusedIris = if (ring.size == 4 && distance(ringCenter, iris) <= irisRadiusAverage * 0.25f) {
+            PointPx(iris.x * 0.55f + ringCenter.x * 0.45f, iris.y * 0.55f + ringCenter.y * 0.45f)
+        } else {
+            iris
+        }
         val irisDiameter = irisRadiusAverage * 2f
 
         val upperMid = midpoint(upperOuter, upperInner)
@@ -273,18 +286,16 @@ object EyeFeatureExtractor {
             0f
         }
         val irisConsistency = (1f - (radiusMax - radiusMin) / max(irisRadiusAverage, EPSILON)).coerceIn(0f, 1f)
-        // Fix (audit #31): geometry consistency alone calls a far-away, tiny face
-        // "high quality" even though the iris is a handful of pixels. Derate
-        // quality when the eye is small in frame (< 6% of the tracker min-dim or width):
-        // full quality at >= 6%, down to 0.6x at ~2.4%.
+        // Derate quality strongly when the eye is tiny in frame (< 6% of min dim) so
+        // far-away faces with 2-3 px irises do not falsely pass action thresholds.
         val resolutionRef = minOf(frame.trackerWidthPx, frame.trackerHeightPx).coerceAtLeast(1)
         val resolutionFactor = (eyeWidth / (resolutionRef * 0.06f))
-            .coerceIn(0.6f, 1f)
+            .coerceIn(0.2f, 1f)
         val quality = ((geometryConsistency + irisConsistency) * 0.5f * resolutionFactor).coerceIn(0f, 1f)
 
         return EyeGeometry(
             eyeCenter = eyeCenter,
-            irisCenter = iris,
+            irisCenter = fusedIris,
             irisDiameterPx = irisDiameter,
             eyeWidthPx = eyeWidth,
             lidOpening = lidOpening,

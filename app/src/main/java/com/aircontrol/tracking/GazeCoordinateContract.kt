@@ -73,10 +73,11 @@ data class RawIrisGaze(
  * Cross-eye consistency checks horizontal AND vertical disagreement.
  */
 object RawIrisGazeExtractor {
-    private const val HORIZONTAL_HALF_APERTURE = 0.5f
+    private const val HORIZONTAL_HALF_APERTURE = 0.16f
+    private const val VERTICAL_HALF_APERTURE = 0.14f
     private const val MIN_EYE_QUALITY = 0.05f
-    private const val MIN_VERTICAL_HALF_APERTURE = 0.09f
-    private const val SPREAD_FULL_REJECT = 1.0f
+    private const val SPREAD_FULL_REJECT_X = 1.25f
+    private const val SPREAD_FULL_REJECT_Y = 1.0f
 
     fun from(features: BinocularEyeFeatures): RawIrisGaze? {
         val left = features.left?.takeIf(::isUsable)
@@ -91,9 +92,8 @@ object RawIrisGazeExtractor {
         var count = 0
 
         fun addEye(eye: EyeFeatures) {
-            val verticalHalf = max(eye.eyelidOpening * 0.5f, MIN_VERTICAL_HALF_APERTURE)
             val posX = eye.irisViewerX / HORIZONTAL_HALF_APERTURE
-            val posY = eye.irisViewerY / verticalHalf
+            val posY = eye.irisViewerY / VERTICAL_HALF_APERTURE
             val weight = eye.quality.coerceAtLeast(0.01f)
             weightedX += posX * weight
             weightedY += posY * weight
@@ -113,10 +113,10 @@ object RawIrisGazeExtractor {
         val agreement = if (left != null && right != null) {
             val leftX = left.irisViewerX / HORIZONTAL_HALF_APERTURE
             val rightX = right.irisViewerX / HORIZONTAL_HALF_APERTURE
-            val leftY = left.irisViewerY / max(left.eyelidOpening * 0.5f, MIN_VERTICAL_HALF_APERTURE)
-            val rightY = right.irisViewerY / max(right.eyelidOpening * 0.5f, MIN_VERTICAL_HALF_APERTURE)
-            val agreementX = 1f - (abs(leftX - rightX) / SPREAD_FULL_REJECT).coerceIn(0f, 1f)
-            val agreementY = 1f - (abs(leftY - rightY) / SPREAD_FULL_REJECT).coerceIn(0f, 1f)
+            val leftY = left.irisViewerY / VERTICAL_HALF_APERTURE
+            val rightY = right.irisViewerY / VERTICAL_HALF_APERTURE
+            val agreementX = 1f - (abs(leftX - rightX) / SPREAD_FULL_REJECT_X).coerceIn(0f, 1f)
+            val agreementY = 1f - (abs(leftY - rightY) / SPREAD_FULL_REJECT_Y).coerceIn(0f, 1f)
             minOf(agreementX, agreementY)
         } else {
             // 0 is an explicit "no binocular cross-check" sentinel. Monocular
@@ -145,6 +145,6 @@ object RawIrisGazeExtractor {
             eye.eyelidOpening.isFinite() &&
             eye.ear.isFinite() &&
             eye.quality.isFinite() &&
-            eye.quality in MIN_EYE_QUALITY..1f &&
-            eye.quality > MIN_EYE_QUALITY
+            eye.quality > MIN_EYE_QUALITY &&
+            eye.quality <= 1f
 }

@@ -122,7 +122,7 @@ object RobustCalibrationSampleAggregator {
             val medians = componentMedian(ordered.map { it.features.values })
             val scales = FloatArray(GazeCalibrationFeatureSchema.DIMENSION) { dimension ->
                 val absoluteDeviations = ordered.map { abs(it.features.values[dimension] - medians[dimension]) }
-                val floor = if (dimension in 17..19) 1e-2f else 1e-4f
+                val floor = if (dimension in 17..19) 1e-2f else 2e-3f
                 max(floor, median(absoluteDeviations) * 1.4826f)
             }
             val distances = ordered.map { sample -> robustDistance(sample.features.values, medians, scales) }
@@ -302,7 +302,9 @@ data class Standardization(val means: DoubleArray, val stdDevs: DoubleArray) {
 
     fun transform(input: FloatArray): DoubleArray {
         require(input.size == means.size)
-        return DoubleArray(input.size) { i -> (input[i].toDouble() - means[i]) / stdDevs[i] }
+        return DoubleArray(input.size) { i ->
+            ((input[i].toDouble() - means[i]) / stdDevs[i]).coerceIn(-4.0, 4.0)
+        }
     }
 }
 
@@ -477,7 +479,12 @@ object PersonalizedGazeCalibrationFitter {
         }
         for (i in 0 until d) {
             stds[i] = sqrt(stds[i] / max(1, samples.size - 1))
-            if (!stds[i].isFinite() || stds[i] < MIN_FEATURE_STD) stds[i] = 1.0
+            val physicalFloor = if (i in 17..19) 0.5 else 0.005
+            if (!stds[i].isFinite() || stds[i] < MIN_FEATURE_STD) {
+                stds[i] = 1.0
+            } else if (stds[i] < physicalFloor) {
+                stds[i] = physicalFloor
+            }
         }
         return Standardization(means, stds)
     }

@@ -28,6 +28,7 @@ interface FaceTracker {
     fun inFlightStats(nowMs: Long): InFlightStats
     fun updatePersonalizedModel(model: PersonalizedGazeCalibrationModel?)
     fun setCalibrationCollecting(active: Boolean)
+    fun setAffineCalibrationActive(active: Boolean) {}
     fun setGpuAccelerationEnabled(enabled: Boolean) {}
     val activeDelegate: String get() = "CPU"
     val diagnostics: GazeDiagnostics
@@ -53,6 +54,10 @@ class FaceTrackerImpl @Inject constructor(
     @Volatile private var lastSubmittedTimestampMs = Long.MIN_VALUE
 
     @Volatile private var calibrationCollecting = false
+    @Volatile private var affineCalibrationActive = false
+    private var lastPersonalizedX = Float.NaN
+    private var lastPersonalizedY = Float.NaN
+    private var personalizedCoastFrames = 0
 
     private data class ActiveModel(
         val model: PersonalizedGazeCalibrationModel,
@@ -266,6 +271,12 @@ class FaceTrackerImpl @Inject constructor(
             inFlight.reset()
             pendingToRelease = pendingConsumed.clear()?.onConsumed
         }
+        synchronized(jumpLock) {
+            jumpPolicy.reset()
+            lastPersonalizedX = Float.NaN
+            lastPersonalizedY = Float.NaN
+            personalizedCoastFrames = 0
+        }
         pendingToRelease?.invoke()
         if (!hadLandmarker) return
         com.aircontrol.runtime.PerfTelemetry.recordFaceDelegate("UNINITIALIZED")
@@ -279,6 +290,10 @@ class FaceTrackerImpl @Inject constructor(
 
     override fun setCalibrationCollecting(active: Boolean) {
         calibrationCollecting = active
+    }
+
+    override fun setAffineCalibrationActive(active: Boolean) {
+        affineCalibrationActive = active
     }
 
     override fun isInitialized(): Boolean = _isInitialized
@@ -308,6 +323,12 @@ class FaceTrackerImpl @Inject constructor(
         val height = completion.heightPx
         val currentActiveModel = activeModel
         if (faceLandmarks.isEmpty()) {
+            synchronized(jumpLock) {
+                jumpPolicy.reset()
+                lastPersonalizedX = Float.NaN
+                lastPersonalizedY = Float.NaN
+                personalizedCoastFrames = 0
+            }
             val ts = resultTimestampMs.coerceAtLeast(0L)
             _gazePoints.tryEmit(
                 GazePoint(
@@ -392,11 +413,11 @@ class FaceTrackerImpl @Inject constructor(
         var jumpHeld = false
         var usedPersonalizedPrediction = false
         if (raw != null) {
-            // In canonical unmirrored coords (+yaw = nose right, +pitch = nose down),
-            // eyes counter-rotate opposite the head turn when fixating a target; adding
-            // positive yaw/pitch terms cancels that drift on both matrix and fallback paths.
-            val headCompX = if (pose != null && pose.isValid) pose.yawDeg * HEAD_POSE_COMPENSATION_FACTOR else 0f
-            val headCompY = if (pose != null && pose.isValid) pose.pitchDeg * HEAD_POSE_COMPENSATION_FACTOR else 0f
+            // Skip head-pose compensation when affine calibration is active so serve space
+            // matches GazeCalibration training observations (which are raw.h/raw.v).
+            val applyHeadComp = !affineCalibrationActive && pose != null && pose.isValid
+            val headCompX = if (applyHeadComp) pose!!.yawDeg * HEAD_POSE_COMP_X else 0f
+            val headCompY = if (applyHeadComp) pose!!.pitchDeg * HEAD_POSE_COMP_Y else 0f
             screenX = (raw.h + headCompX).coerceIn(0f, 1f)
             screenY = (raw.v + headCompY).coerceIn(0f, 1f)
             val prediction = if (model != null && featureVector != null) {
@@ -405,14 +426,19 @@ class FaceTrackerImpl @Inject constructor(
                 null
             }
             if (prediction != null && prediction.first.isFinite() && prediction.second.isFinite()) {
+                // Negate raw.signedTravelX so unmirrored viewer-right aligns with screen-right predictedX.
                 val decision = synchronized(jumpLock) {
                     jumpPolicy.evaluate(
                         predictedX = prediction.first.coerceIn(0f, 1f),
                         predictedY = prediction.second.coerceIn(0f, 1f),
-                        irisX = raw.signedTravelX,
+                        irisX = -raw.signedTravelX,
                         irisY = raw.signedTravelY,
                         timestampMs = ts,
-                    )
+                    ).also {
+                        lastPersonalizedX = it.x
+                        lastPersonalizedY = it.y
+                        personalizedCoastFrames = 0
+                    }
                 }
                 screenX = decision.x
                 screenY = decision.y
@@ -420,6 +446,26 @@ class FaceTrackerImpl @Inject constructor(
                 jumpFactor = decision.actionConfidenceFactor
                 jumpHeld = decision.outcome == GazeJumpPolicy.JumpOutcome.HOLD
                 usedPersonalizedPrediction = true
+            } else if (model != null) {
+                // Coast briefly during transient single-eye/pose loss instead of teleporting to CAMERA_RAW.
+                val coasted = synchronized(jumpLock) {
+                    if (lastPersonalizedX.isFinite() && lastPersonalizedY.isFinite() &&
+                        personalizedCoastFrames < MAX_PERSONALIZED_COAST_FRAMES
+                    ) {
+                        personalizedCoastFrames++
+                        lastPersonalizedX to lastPersonalizedY
+                    } else {
+                        null
+                    }
+                }
+                if (coasted != null) {
+                    screenX = coasted.first
+                    screenY = coasted.second
+                    space = GazePointSpace.SCREEN_NORMALIZED
+                    jumpFactor = 0.5f
+                    jumpHeld = true
+                    usedPersonalizedPrediction = true
+                }
             }
         }
 
@@ -660,7 +706,9 @@ class FaceTrackerImpl @Inject constructor(
         private const val MIN_DETECTION_CONFIDENCE = 0.5f
         private const val MIN_PRESENCE_CONFIDENCE = 0.5f
         private const val MIN_TRACKING_CONFIDENCE = 0.5f
-        private const val HEAD_POSE_COMPENSATION_FACTOR = 0.0035f
+        private const val HEAD_POSE_COMP_X = 0.0072f
+        private const val HEAD_POSE_COMP_Y = 0.0055f
+        private const val MAX_PERSONALIZED_COAST_FRAMES = 3
 
         /** Matches GazeEligibilityPolicy normalization ceiling (fitter accepts <= 0.085). */
         private const val WORST_ACCEPTED_P95_ERROR = 0.10

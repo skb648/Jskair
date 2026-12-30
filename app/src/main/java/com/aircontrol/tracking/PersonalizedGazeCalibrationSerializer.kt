@@ -48,7 +48,7 @@ object PersonalizedGazeCalibrationSerializer {
 
             val means = root.getJSONArray("means").toDoubleArrayStrict(GazeCalibrationFeatureSchema.DIMENSION)
             val stds = root.getJSONArray("stdDevs").toDoubleArrayStrict(GazeCalibrationFeatureSchema.DIMENSION)
-            if (stds.any { it <= 0.0 || it > MAX_STD_DEV }) {
+            if (stds.any { it < MIN_STD_DEV || it > MAX_STD_DEV }) {
                 return CalibrationLoadResult.Invalid("invalid standardization stdDev")
             }
             if (means.any { kotlin.math.abs(it) > MAX_MEAN_ABS }) {
@@ -147,10 +147,13 @@ object PersonalizedGazeCalibrationSerializer {
         if (!has(key) || isNull(key)) return null
         val raw = get(key)
         require(raw is Number) { "field '$key' must be numeric" }
+        val asDouble = raw.toDouble()
+        require(asDouble.isFinite() && asDouble == kotlin.math.floor(asDouble)) { "field '$key' must be an integer" }
         return getInt(key)
     }
 
     private const val MAX_MEAN_ABS = 1e4
+    private const val MIN_STD_DEV = 1e-4
     private const val MAX_STD_DEV = 1e4
     private const val MAX_COEFFICIENT_ABS = 1e4
 }
