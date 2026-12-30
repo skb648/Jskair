@@ -761,8 +761,10 @@ class GestureControlAccessibilityService : AccessibilityService() {
             return
         }
         val currentLandscape = if (screenWidth > 0 && screenHeight > 0) screenWidth > screenHeight else null
-        val modelLandscape = if (model.screenWidthPx > 0 && model.screenHeightPx > 0) {
-            model.screenWidthPx > model.screenHeightPx
+        val modelW = model.screenWidthPx
+        val modelH = model.screenHeightPx
+        val modelLandscape = if (modelW != null && modelH != null && modelW > 0 && modelH > 0) {
+            modelW > modelH
         } else {
             null
         }
