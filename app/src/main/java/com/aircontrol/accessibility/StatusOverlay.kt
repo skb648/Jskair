@@ -180,7 +180,7 @@ class StatusOverlay(
         hint.text = text
         hint.visibility = View.VISIBLE
         hint.requestLayout()
-        statusView?.contentDescription = "${labelView?.text.orEmpty()}. $text"
+        statusView?.contentDescription = "${labelView?.text?.toString().orEmpty()}. $text"
 
         hintAutoHideRunnable?.let { statusView?.removeCallbacks(it) }
         val runnable = Runnable {
