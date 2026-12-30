@@ -118,18 +118,22 @@ class ThermalGovernorTest {
     }
 
     @Test
-    fun `oscillating worsening tiers still confirm on second worsening sample`() {
+    fun `differing worsening tiers restart confirmation instead of jumping immediately`() {
         assertNull(governor.onSample(ThermalStatus.MODERATE, nowMs = 0L))
-        assertEquals(ThermalStatus.SEVERE, governor.onSample(ThermalStatus.SEVERE, nowMs = 5_000L))
-        assertEquals(ThermalStatus.SEVERE, governor.current())
+        assertNull(governor.onSample(ThermalStatus.SEVERE, nowMs = 5_000L))
+        assertEquals(ThermalStatus.NONE, governor.current())
+        assertEquals(ThermalStatus.SEVERE, governor.onSample(ThermalStatus.SEVERE, nowMs = 10_000L))
     }
 
     @Test
-    fun `oscillating lower tiers still relax after three consecutive samples`() {
+    fun `differing lower tiers restart relax confirmation streak`() {
         governor.onSample(ThermalStatus.SEVERE, nowMs = 0L)
         governor.onSample(ThermalStatus.SEVERE, nowMs = 5_000L)
         assertNull(governor.onSample(ThermalStatus.MODERATE, nowMs = 40_000L))
         assertNull(governor.onSample(ThermalStatus.LIGHT, nowMs = 45_000L))
-        assertEquals(ThermalStatus.MODERATE, governor.onSample(ThermalStatus.MODERATE, nowMs = 50_000L))
+        assertNull(governor.onSample(ThermalStatus.MODERATE, nowMs = 50_000L))
+        assertEquals(ThermalStatus.SEVERE, governor.current())
+        assertNull(governor.onSample(ThermalStatus.MODERATE, nowMs = 55_000L))
+        assertEquals(ThermalStatus.MODERATE, governor.onSample(ThermalStatus.MODERATE, nowMs = 60_000L))
     }
 }

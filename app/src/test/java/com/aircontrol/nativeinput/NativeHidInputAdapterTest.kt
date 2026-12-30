@@ -160,13 +160,13 @@ class NativeHidInputAdapterTest {
     fun `opposite-sign reversal clears residual carry instead of moving backward`() {
         val input = RecordingInput()
         val adapter = NativeHidInputAdapter(input)
-        adapter.onHandFrame(syntheticHandFrame(0.10f, 0.50f, timestampMs = 1_000L))
-        // Builds +254 residual carry.
-        adapter.onHandFrame(syntheticHandFrame(0.90f, 0.50f, timestampMs = 1_050L))
+        adapter.onHandFrame(syntheticHandFrame(0.125f, 0.50f, timestampMs = 1_000L))
+        // Builds +254 residual carry (0.75 * 1600 = 1200 -> sends 127, clamps remainder to 254).
+        adapter.onHandFrame(syntheticHandFrame(0.875f, 0.50f, timestampMs = 1_050L))
         assertEquals(127, input.lastDx)
-        // Reverse left by 0.003125 (> DEAD_ZONE) -> -5 counts; positive carry must be cleared.
-        adapter.onHandFrame(syntheticHandFrame(0.896875f, 0.50f, timestampMs = 1_100L))
+        // Reverse left by exact 1/256 (0.00390625f > DEAD_ZONE) -> -6.25 counts -> -6; positive carry cleared.
+        adapter.onHandFrame(syntheticHandFrame(0.87109375f, 0.50f, timestampMs = 1_100L))
         assertEquals(2, input.sent)
-        assertEquals(-5, input.lastDx)
+        assertEquals(-6, input.lastDx)
     }
 }
