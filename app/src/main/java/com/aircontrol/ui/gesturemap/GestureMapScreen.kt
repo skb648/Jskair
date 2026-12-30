@@ -12,11 +12,15 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,8 +31,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AdsClick
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
@@ -268,7 +275,7 @@ private fun GestureMapItem(
             // Gesture name and action
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = entry.label,
+                    text = localizedTriggerLabel(entry.key, entry.label),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSurface,
@@ -301,6 +308,7 @@ private fun GestureMapItem(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ActionSelectionSheet(
     selectedEntry: GestureMapEntry?,
@@ -321,6 +329,7 @@ private fun ActionSelectionSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .padding(Dimens.paddingLarge),
         ) {
             // Header
@@ -331,7 +340,8 @@ private fun ActionSelectionSheet(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = selectedEntry?.label ?: stringResource(R.string.gesture_map_select_action_prompt),
+                        text = selectedEntry?.let { localizedTriggerLabel(it.key, it.label) }
+                            ?: stringResource(R.string.gesture_map_select_action_prompt),
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
                     )
@@ -384,15 +394,16 @@ private fun ActionSelectionSheet(
                             Text(
                                 text = stringResource(
                                     R.string.gesture_map_conflict_message,
-                                    conflictInfo.existingLabel,
+                                    localizedTriggerLabel(conflictInfo.existingKey, conflictInfo.existingLabel),
                                     formatActionName(conflictInfo.existingAction),
                                 ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Spacer(modifier = Modifier.height(Dimens.spacing8))
-                            Row(
+                            FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(Dimens.spacing8),
+                                verticalArrangement = Arrangement.spacedBy(Dimens.spacing8),
                             ) {
                                 OutlinedButton(
                                     onClick = onConflictSwap,
@@ -424,7 +435,7 @@ private fun ActionSelectionSheet(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(320.dp),
+                    .heightIn(max = 320.dp),
                 verticalArrangement = Arrangement.spacedBy(Dimens.spacing4),
             ) {
                 items(
@@ -459,7 +470,7 @@ private fun ActionOption(
                 else MaterialTheme.colorScheme.surface,
             )
             .clickable(
-                role = Role.Button,
+                role = Role.RadioButton,
                 onClick = onClick,
             )
             .padding(horizontal = Dimens.paddingMedium, vertical = Dimens.spacing12),
@@ -490,6 +501,26 @@ private fun ActionOption(
 }
 
 @Composable
+private fun localizedTriggerLabel(key: String, fallback: String): String {
+    val resId = when (key) {
+        "swipe_left" -> R.string.gesture_trigger_swipe_left
+        "swipe_right" -> R.string.gesture_trigger_swipe_right
+        "swipe_up" -> R.string.gesture_trigger_swipe_up
+        "swipe_down" -> R.string.gesture_trigger_swipe_down
+        "pose_pinch" -> R.string.gesture_trigger_pose_pinch
+        "pose_pointing" -> R.string.gesture_trigger_pose_pointing
+        "pose_victory" -> R.string.gesture_trigger_pose_victory
+        "pose_thumb_up" -> R.string.gesture_trigger_pose_thumb_up
+        "pose_thumb_down" -> R.string.gesture_trigger_pose_thumb_down
+        "pose_three_fingers" -> R.string.gesture_trigger_pose_three_fingers
+        "pose_pinch_hold" -> R.string.gesture_trigger_pose_pinch_hold
+        "palm_home" -> R.string.gesture_trigger_palm_home
+        else -> return fallback
+    }
+    return stringResource(resId)
+}
+
+@Composable
 private fun formatActionName(action: GestureAction): String =
     stringResource(action.displayNameRes())
 
@@ -497,8 +528,8 @@ private fun actionIcon(action: GestureAction): ImageVector = when (action) {
     GestureAction.NONE -> Icons.Default.Close
     GestureAction.SCROLL_UP -> Icons.Default.ArrowUpward
     GestureAction.SCROLL_DOWN -> Icons.Default.ArrowDownward
-    GestureAction.SCROLL_LEFT -> Icons.AutoMirrored.Filled.ArrowBack
-    GestureAction.SCROLL_RIGHT -> Icons.AutoMirrored.Filled.ArrowForward
+    GestureAction.SCROLL_LEFT -> Icons.AutoMirrored.Filled.KeyboardArrowLeft
+    GestureAction.SCROLL_RIGHT -> Icons.AutoMirrored.Filled.KeyboardArrowRight
     GestureAction.BACK -> Icons.AutoMirrored.Filled.ArrowBack
     GestureAction.HOME -> Icons.Default.Home
     GestureAction.RECENTS -> Icons.Default.History
@@ -510,7 +541,7 @@ private fun actionIcon(action: GestureAction): ImageVector = when (action) {
     GestureAction.SCREENSHOT -> Icons.Default.Screenshot
     GestureAction.LOCK_SCREEN -> Icons.Default.Lock
     GestureAction.TAP -> Icons.Default.TouchApp
-    GestureAction.DOUBLE_TAP -> Icons.Default.TouchApp
+    GestureAction.DOUBLE_TAP -> Icons.Default.AdsClick
     GestureAction.LONG_PRESS -> Icons.Default.PanTool
     GestureAction.DRAG -> Icons.Default.OpenWith
 }

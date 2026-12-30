@@ -74,6 +74,8 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aircontrol.BuildConfig
 import com.aircontrol.R
+import com.aircontrol.accessibility.GestureAction
+import com.aircontrol.accessibility.displayNameRes
 import com.aircontrol.permissions.MissingPermission
 import com.aircontrol.ui.Dimens
 import com.aircontrol.ui.components.AnimatedPowerButton
@@ -103,7 +105,12 @@ fun HomeScreen(
     val engineState by viewModel.engineState.collectAsStateWithLifecycle()
     val currentPose by viewModel.currentPose.collectAsStateWithLifecycle()
     val pinchProximity by viewModel.pinchProximity.collectAsStateWithLifecycle()
-    val lastActionLabel by viewModel.lastActionLabel.collectAsStateWithLifecycle()
+    val lastActionRaw by viewModel.lastActionLabel.collectAsStateWithLifecycle()
+    val lastActionLabel = GestureAction.entries
+        .firstOrNull { it.name == lastActionRaw }
+        ?.let { stringResource(it.displayNameRes()) }
+        ?: lastActionRaw.replace('_', ' ')
+    val thermalStatus by viewModel.thermalStatus.collectAsStateWithLifecycle()
     val gazeTracking by viewModel.gazeTracking.collectAsStateWithLifecycle()
     val liveTelemetry by viewModel.liveTelemetry.collectAsStateWithLifecycle()
     val cursorState by viewModel.cursorState.collectAsStateWithLifecycle()
@@ -261,6 +268,49 @@ fun HomeScreen(
                 }
             }
 
+            // === Thermal Warning Banner ===
+            val thermalWarningRes = when (thermalStatus) {
+                com.aircontrol.tracking.ThermalStatus.MODERATE -> R.string.home_thermal_warning_moderate
+                com.aircontrol.tracking.ThermalStatus.SEVERE -> R.string.home_thermal_warning_severe
+                com.aircontrol.tracking.ThermalStatus.CRITICAL -> R.string.home_thermal_warning_critical
+                else -> null
+            }
+            AnimatedVisibility(
+                visible = thermalWarningRes != null,
+                enter = fadeIn() + slideInVertically(),
+                exit = fadeOut() + slideOutVertically(),
+            ) {
+                if (thermalWarningRes != null) {
+                    val warnColor = if (thermalStatus == com.aircontrol.tracking.ThermalStatus.CRITICAL) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.tertiary
+                    }
+                    Column {
+                        Card(
+                            modifier = Modifier.fillMaxWidth().animateContentSize(),
+                            colors = CardDefaults.cardColors(containerColor = warnColor.copy(alpha = 0.14f)),
+                            shape = RoundedCornerShape(Dimens.cardCornerRadius),
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(Dimens.paddingMedium)) {
+                                Text(
+                                    text = stringResource(R.string.home_thermal_warning_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = warnColor,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = stringResource(thermalWarningRes),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(Dimens.spacing12))
+                    }
+                }
+            }
+
             // === Hero Status Card ===
             Card(
                 modifier = Modifier
@@ -300,9 +350,8 @@ fun HomeScreen(
                     )
 
                     // Fix (audit #23): Enabled vs Ready — say whether the gaze
-                    // pipeline actually sees a face, so "ON but cursor still"
-                    // is self-explanatory instead of looking broken.
-                    if (preferences.eyeTrackingEnabled && preferences.gesturesEnabled) {
+                    // pipeline actually sees a face, only while tracking is active.
+                    if (preferences.eyeTrackingEnabled && preferences.gesturesEnabled && serviceState == ServiceState.ACTIVE) {
                         Text(
                             text = stringResource(
                                 if (gazeTracking) R.string.home_gaze_ready else R.string.home_gaze_waiting,
@@ -339,15 +388,15 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(Dimens.spacing8),
                     ) {
                         HandPresenceIndicator(
-                            handDetected = handDetected,
+                            handDetected = handDetected && serviceState == ServiceState.ACTIVE,
                             activeColor = MaterialTheme.colorScheme.secondary,
                             reducedMotion = preferences.reducedMotion,
                         )
                         Text(
                             text = when {
                                 serviceState == ServiceState.OFF -> stringResource(R.string.home_service_inactive)
-                                handDetected -> stringResource(R.string.home_hand_detected)
                                 serviceState == ServiceState.PAUSED -> stringResource(R.string.home_status_paused)
+                                handDetected -> stringResource(R.string.home_hand_detected)
                                 else -> stringResource(R.string.home_no_hand)
                             },
                             style = MaterialTheme.typography.bodySmall,
@@ -452,6 +501,7 @@ fun HomeScreen(
                     CursorLatencyArenaCard(
                         cursorState = cursorState,
                         reducedMotion = preferences.reducedMotion,
+                        hapticEnabled = preferences.hapticFeedback,
                     )
                 }
             }
@@ -559,7 +609,10 @@ fun HomeScreen(
             if (BuildConfig.DEBUG) {
                 Spacer(modifier = Modifier.height(Dimens.spacing12))
                 FilledTonalButton(
-                    onClick = onNavigateToDebug,
+                    onClick = {
+                        pressHaptic()
+                        onNavigateToDebug()
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(Dimens.buttonHeight),
@@ -578,7 +631,10 @@ fun HomeScreen(
             Spacer(modifier = Modifier.height(Dimens.spacing12))
 
             FilledTonalButton(
-                onClick = onNavigateToCustomGesture,
+                onClick = {
+                    pressHaptic()
+                    onNavigateToCustomGesture()
+                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(Dimens.buttonHeight),
@@ -768,10 +824,11 @@ private fun PermissionWarningCard(
     }
 }
 
+@Composable
 private fun formatUptime(seconds: Long): String {
     return when {
-        seconds < 60 -> "${seconds}s"
-        seconds < 3600 -> "${seconds / 60}m ${seconds % 60}s"
-        else -> "${seconds / 3600}h ${seconds % 3600 / 60}m"
+        seconds < 60 -> stringResource(R.string.uptime_seconds, seconds)
+        seconds < 3600 -> stringResource(R.string.uptime_minutes_seconds, seconds / 60, seconds % 60)
+        else -> stringResource(R.string.uptime_hours_minutes, seconds / 3600, seconds % 3600 / 60)
     }
 }

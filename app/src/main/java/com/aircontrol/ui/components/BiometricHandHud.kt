@@ -12,6 +12,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -36,6 +38,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -75,6 +78,7 @@ data class HudHandTrack(
 /**
  * Real-time 21-point MediaPipe Hand Skeleton & Tactical Biometric HUD.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BiometricHandHud(
     landmarks: List<Pair<Float, Float>>,
@@ -87,6 +91,7 @@ fun BiometricHandHud(
     hudHeight: Dp = 190.dp,
     modifier: Modifier = Modifier,
     reducedMotion: Boolean = false,
+    frameAspectRatio: Float = 0.75f,
 ) {
     val effectiveHands = if (trackedHands.isNotEmpty()) {
         trackedHands.filter { it.landmarks.size >= 21 }.sortedBy { track ->
@@ -108,6 +113,7 @@ fun BiometricHandHud(
                 isPrimaryPointer = true,
                 landmarks = landmarks,
                 pinchProximity = pinchProximity,
+                frameAspectRatio = frameAspectRatio,
             ),
         )
     } else {
@@ -156,10 +162,11 @@ fun BiometricHandHud(
         // Top HUD Header Bar
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(
+                modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -182,6 +189,8 @@ fun BiometricHandHud(
                         letterSpacing = 0.8.sp,
                     ),
                     color = if (anyHandVisible) stateColor else TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
 
@@ -197,29 +206,39 @@ fun BiometricHandHud(
                     fontWeight = FontWeight.SemiBold,
                 ),
                 color = if (anyHandVisible) ElectricBlue else TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
 
         if (effectiveHands.isNotEmpty()) {
             Spacer(modifier = Modifier.height(4.dp))
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 effectiveHands.forEachIndexed { idx, hand ->
                     val badgeColor = if (idx == 0) ElectricBlue else Color(0xFF22D3EE)
                     val confPct = (hand.confidence * 100f).toInt().coerceIn(0, 100)
-                    val pointerTag = if (hand.isPrimaryPointer) " [PTR]" else ""
-                    val validTag = if (hand.isValid) "" else " [HOLD]"
+                    val handLabel = when (hand.handedness.uppercase()) {
+                        "LEFT" -> stringResource(R.string.hud_hand_left)
+                        "RIGHT" -> stringResource(R.string.hud_hand_right)
+                        "HAND" -> stringResource(R.string.hud_hand_generic)
+                        else -> hand.handedness
+                    }
+                    val pointerTag = if (hand.isPrimaryPointer) " " + stringResource(R.string.hud_tag_ptr) else ""
+                    val validTag = if (hand.isValid) "" else " " + stringResource(R.string.hud_tag_hold)
                     Text(
-                        text = "${hand.handedness} #${hand.trackId} ${confPct}%$pointerTag$validTag",
+                        text = "$handLabel #${hand.trackId} ${confPct}%$pointerTag$validTag",
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontFamily = FontFamily.Monospace,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Medium,
                         ),
                         color = badgeColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -332,7 +351,13 @@ fun BiometricHandHud(
                             }
                         }
 
-                        val handPinch = if (handTrack.pinchProximity > 0f) handTrack.pinchProximity else if (handIdx == 0) pinchProximity else 0f
+                        val handPinch = if (handTrack.pinchProximity > 0f) {
+                            handTrack.pinchProximity
+                        } else if (handTrack.isPrimaryPointer) {
+                            pinchProximity
+                        } else {
+                            0f
+                        }
                         val thumbTip = mapPt(4)
                         val indexTip = mapPt(8)
                         if (handPinch > 0.1f) {
@@ -427,7 +452,12 @@ fun BiometricHandHud(
                     fontSize = 10.sp,
                 ),
                 color = if (pinchPct > 75) WarningOrange else TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
             )
+
+            Spacer(modifier = Modifier.padding(start = 8.dp))
 
             if (lastActionLabel.isNotBlank()) {
                 Text(
@@ -438,6 +468,8 @@ fun BiometricHandHud(
                         fontSize = 10.sp,
                     ),
                     color = SuccessGreen,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             } else {
                 Text(
@@ -447,6 +479,8 @@ fun BiometricHandHud(
                         fontSize = 10.sp,
                     ),
                     color = stateColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

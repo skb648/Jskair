@@ -46,6 +46,13 @@ class OnboardingViewModel @Inject constructor(
             started = SharingStarted.WhileSubscribed(5_000),
             initialValue = false,
         )
+    val hapticFeedback: StateFlow<Boolean> = settingsRepository.userPreferences
+        .map { it.hapticFeedback }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = true,
+        )
 
     private val _currentStep = savedStateHandle.getStateFlow(KEY_CURRENT_STEP, 0)
     val currentStep: StateFlow<Int> = _currentStep

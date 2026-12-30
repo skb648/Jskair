@@ -15,8 +15,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -32,6 +35,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -67,14 +73,23 @@ fun GazeCalibrationScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val reducedMotion by viewModel.reducedMotion.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
+    var showClearConfirm by remember { mutableStateOf(false) }
 
-    // Refresh prerequisites when returning from Settings after an error.
+    // Refresh prerequisites on resume after an error, and pause collection on ON_PAUSE.
     DisposableEffect(lifecycleOwner, state.error, state.isComplete, state.isCollecting) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME &&
-                state.error != null && !state.isComplete && !state.isCollecting
-            ) {
-                viewModel.refreshEyeTracking()
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    if (state.error != null && !state.isComplete && !state.isCollecting) {
+                        viewModel.refreshEyeTracking()
+                    }
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    if (state.isCollecting) {
+                        viewModel.pauseCollection()
+                    }
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -89,6 +104,27 @@ fun GazeCalibrationScreen(
         ) {
             viewModel.collectCurrentPoint()
         }
+    }
+
+    if (showClearConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirm = false },
+            title = { Text(stringResource(R.string.gaze_calibration_clear_title)) },
+            text = { Text(stringResource(R.string.gaze_calibration_clear_body)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showClearConfirm = false
+                    viewModel.clearCalibration()
+                }) {
+                    Text(stringResource(R.string.gaze_calibration_clear_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirm = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
     }
 
     val primaryColor = MaterialTheme.colorScheme.primary
@@ -109,12 +145,13 @@ fun GazeCalibrationScreen(
                 isCollecting = state.isCollecting,
                 reducedMotion = reducedMotion,
             )
+            // Keep Back clear of both TOP_LEFT and TOP_RIGHT calibration targets.
             IconButton(
                 onClick = onNavigateBack,
                 modifier = Modifier
-                    .align(Alignment.TopStart)
+                    .align(Alignment.TopCenter)
                     .statusBarsPadding()
-                    .padding(8.dp),
+                    .padding(top = 8.dp),
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -149,7 +186,8 @@ fun GazeCalibrationScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(innerPadding)
+                .verticalScroll(rememberScrollState()),
             contentAlignment = Alignment.Center,
         ) {
             when {
@@ -183,7 +221,7 @@ fun GazeCalibrationScreen(
                             Text(stringResource(R.string.gaze_calibration_go_back))
                         }
                         TextButton(
-                            onClick = { viewModel.clearCalibration() },
+                            onClick = { showClearConfirm = true },
                             modifier = Modifier.padding(top = 8.dp),
                         ) {
                             Text(stringResource(R.string.gaze_calibration_clear))
@@ -230,7 +268,7 @@ fun GazeCalibrationScreen(
                             Text(stringResource(R.string.gaze_calibration_restart))
                         }
                         TextButton(
-                            onClick = { viewModel.clearCalibration() },
+                            onClick = { showClearConfirm = true },
                             modifier = Modifier.padding(top = 4.dp),
                         ) {
                             Text(stringResource(R.string.gaze_calibration_clear))
@@ -239,7 +277,7 @@ fun GazeCalibrationScreen(
                 }
                 state.awaitingStart -> {
                     ReadyGate(
-                        pointIndex = 0,
+                        pointIndex = state.currentPointIndex,
                         totalPoints = state.totalPoints,
                         onStart = { viewModel.startCollection() },
                     )

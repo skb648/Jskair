@@ -36,6 +36,7 @@ data class CalibrationUiState(
     val step: CalibrationStep = CalibrationStep.INTRO,
     val handDetected: Boolean = false,
     val liveLandmarks: List<Pair<Float, Float>> = emptyList(),
+    val frameAspectRatio: Float = 1f,
     val measuringProgress: Float = 0f,
     val handSizeMm: Float = 0f,
     val pinchDistanceMm: Float = 0f,
@@ -126,6 +127,7 @@ class CalibrationViewModel @Inject constructor(
                 _uiState.value = _uiState.value.copy(
                     handDetected = frame.isDetected,
                     liveLandmarks = pts,
+                    frameAspectRatio = frame.frameAspectRatio,
                     canProceed = frame.isDetected && _uiState.value.step == CalibrationStep.PALM_DETECT,
                 )
             }
@@ -144,14 +146,14 @@ class CalibrationViewModel @Inject constructor(
                 if (!frame.isDetected || frame.landmarks.size < 21) return@collect
                 if (_uiState.value.step != CalibrationStep.MEASURING) return@collect
 
-                // Calculate hand size: wrist (0) to middle MCP (9) in normalized units
+                // Calculate aspect-corrected hand size: wrist (0) to middle MCP (9) in normalized units
+                val aspect = frame.frameAspectRatio.takeIf { it.isFinite() && it in 0.4f..2.5f } ?: 1f
                 val wrist = frame.landmarks[0]
                 val middleMcp = frame.landmarks[9]
-                val handSizeNorm = kotlin.math.sqrt(
-                    (middleMcp.x - wrist.x) * (middleMcp.x - wrist.x) +
-                    (middleMcp.y - wrist.y) * (middleMcp.y - wrist.y) +
-                    (middleMcp.z - wrist.z) * (middleMcp.z - wrist.z),
-                )
+                val dx = (middleMcp.x - wrist.x) * aspect
+                val dy = middleMcp.y - wrist.y
+                val dz = (middleMcp.z - wrist.z) * aspect
+                val handSizeNorm = kotlin.math.sqrt(dx * dx + dy * dy + dz * dz)
 
                 // This phase measures only hand scale while the palm is open. Pinch
                 // distance is captured later, while the user performs a real pinch.
@@ -235,18 +237,17 @@ class CalibrationViewModel @Inject constructor(
     private fun captureRealPinchDistance() {
         val frame = latestFrame
         if (frame.landmarks.size < 21 || _uiState.value.handSizeMm <= 0f) return
+        val aspect = frame.frameAspectRatio.takeIf { it.isFinite() && it in 0.4f..2.5f } ?: 1f
         val wrist = frame.landmarks[0]
         val middleMcp = frame.landmarks[9]
         val thumbTip = frame.landmarks[4]
         val indexTip = frame.landmarks[8]
-        val handNorm = kotlin.math.sqrt(
-            (middleMcp.x - wrist.x) * (middleMcp.x - wrist.x) +
-                (middleMcp.y - wrist.y) * (middleMcp.y - wrist.y),
-        )
-        val pinchNorm = kotlin.math.sqrt(
-            (thumbTip.x - indexTip.x) * (thumbTip.x - indexTip.x) +
-                (thumbTip.y - indexTip.y) * (thumbTip.y - indexTip.y),
-        )
+        val handDx = (middleMcp.x - wrist.x) * aspect
+        val handDy = middleMcp.y - wrist.y
+        val handNorm = kotlin.math.sqrt(handDx * handDx + handDy * handDy)
+        val pinchDx = (thumbTip.x - indexTip.x) * aspect
+        val pinchDy = thumbTip.y - indexTip.y
+        val pinchNorm = kotlin.math.sqrt(pinchDx * pinchDx + pinchDy * pinchDy)
         if (handNorm.isFinite() && pinchNorm.isFinite() && handNorm > 0.05f && pinchNorm > 0f) {
             val safeRatio = (pinchNorm / handNorm).coerceIn(0.12f, 0.45f)
             _uiState.value = _uiState.value.copy(

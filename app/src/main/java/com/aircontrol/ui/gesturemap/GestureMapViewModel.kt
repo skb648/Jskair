@@ -101,7 +101,9 @@ class GestureMapViewModel @Inject constructor(
     }
 
     fun resetToDefaults() {
-        _undoConfig = gestureMapConfig.value
+        if (_undoConfig == null) {
+            _undoConfig = gestureMapConfig.value
+        }
         viewModelScope.launch {
             settingsRepository.resetGestureMapToDefaults()
             _showResetSnackbar.value = true

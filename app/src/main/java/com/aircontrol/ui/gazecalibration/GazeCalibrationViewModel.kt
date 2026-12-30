@@ -278,7 +278,21 @@ class GazeCalibrationViewModel @Inject constructor(
     }
 
     private suspend fun finishCalibration() {
-        val metrics = appContext.resources.displayMetrics
+        val (fullScreenW, fullScreenH) = runCatching {
+            val wm = appContext.getSystemService(android.content.Context.WINDOW_SERVICE) as android.view.WindowManager
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                val b = wm.currentWindowMetrics.bounds
+                b.width() to b.height()
+            } else {
+                val dm = android.util.DisplayMetrics()
+                @Suppress("DEPRECATION")
+                wm.defaultDisplay.getRealMetrics(dm)
+                dm.widthPixels to dm.heightPixels
+            }
+        }.getOrElse {
+            val m = appContext.resources.displayMetrics
+            m.widthPixels to m.heightPixels
+        }
         var anySaved = false
 
         val centroids = rawGazeAverages.toList()
@@ -309,8 +323,8 @@ class GazeCalibrationViewModel @Inject constructor(
                 rawSamples = samplesSnapshot,
                 regularization = 1e-2,
                 transformSignature = GazeCalibrationFeatureSchema.TRANSFORM_SIGNATURE,
-                screenWidthPx = metrics.widthPixels,
-                screenHeightPx = metrics.heightPixels,
+                screenWidthPx = fullScreenW,
+                screenHeightPx = fullScreenH,
                 createdAtMs = System.currentTimeMillis(),
             )
         }
@@ -365,27 +379,31 @@ class GazeCalibrationViewModel @Inject constructor(
 
     private suspend fun fitAffineFallback(): Boolean {
         return try {
-            var gaze = rawGazeAverages.toList()
-            var screen = screenPoints.toList()
-            if (gaze.size < 3) return false
+            val gazeSnapshot = rawGazeAverages.toList()
+            val screenSnapshot = screenPoints.toList()
+            if (gazeSnapshot.size < 3) return false
 
-            var calibration = GazeCalibration.fit(gaze, screen)
-            var residuals = calibration.residuals(gaze, screen)
+            val (calibration, meanResidual) = withContext(Dispatchers.Default) {
+                var gaze = gazeSnapshot
+                var screen = screenSnapshot
+                var cal = GazeCalibration.fit(gaze, screen)
+                var residuals = cal.residuals(gaze, screen)
 
-            if (residuals.isNotEmpty()) {
-                val worst = residuals.indices.maxByOrNull { residuals[it] } ?: -1
-                val median = residuals.sorted().getOrNull(residuals.size / 2) ?: 0f
-                if (worst >= 0 && residuals[worst] > OUTLIER_ABSOLUTE &&
-                    residuals[worst] > median * OUTLIER_RELATIVE && gaze.size > MIN_FIT_POINTS
-                ) {
-                    gaze = gaze.filterIndexed { i, _ -> i != worst }
-                    screen = screen.filterIndexed { i, _ -> i != worst }
-                    calibration = GazeCalibration.fit(gaze, screen)
-                    residuals = calibration.residuals(gaze, screen)
+                if (residuals.isNotEmpty()) {
+                    val worst = residuals.indices.maxByOrNull { residuals[it] } ?: -1
+                    val median = residuals.sorted().getOrNull(residuals.size / 2) ?: 0f
+                    if (worst >= 0 && residuals[worst] > OUTLIER_ABSOLUTE &&
+                        residuals[worst] > median * OUTLIER_RELATIVE && gaze.size > MIN_FIT_POINTS
+                    ) {
+                        gaze = gaze.filterIndexed { i, _ -> i != worst }
+                        screen = screen.filterIndexed { i, _ -> i != worst }
+                        cal = GazeCalibration.fit(gaze, screen)
+                        residuals = cal.residuals(gaze, screen)
+                    }
                 }
+                val mean = if (residuals.isEmpty()) 1f else residuals.average().toFloat()
+                cal to mean
             }
-
-            val meanResidual = if (residuals.isEmpty()) 1f else residuals.average().toFloat()
             if (!meanResidual.isFinite() || meanResidual > MAX_MEAN_RESIDUAL) {
                 Timber.w("Affine gaze fallback rejected: mean residual %.3f", meanResidual)
                 return false
@@ -457,6 +475,16 @@ class GazeCalibrationViewModel @Inject constructor(
         savedP95 = null
         _uiState.value = GazeCalibrationState(totalPoints = CalibrationTargets.ALL.size)
         checkPrerequisites()
+    }
+
+    /** Pauses active point collection when the user leaves the screen. */
+    fun pauseCollection() {
+        if (!_uiState.value.isCollecting) return
+        activePointJob?.cancel()
+        activePointJob = null
+        collectSessionGen++
+        faceTracker.setCalibrationCollecting(false)
+        _uiState.value = _uiState.value.copy(isCollecting = false, awaitingStart = true)
     }
 
     /** Removes both personalized and affine gaze calibrations and restarts from scratch. */

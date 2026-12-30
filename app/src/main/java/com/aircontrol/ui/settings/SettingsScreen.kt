@@ -1,6 +1,7 @@
 package com.aircontrol.ui.settings
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,9 +21,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.outlined.Vibration
+import androidx.compose.ui.draw.rotate
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -202,6 +205,14 @@ fun SettingsScreen(
                         Spacer(modifier = Modifier.height(Dimens.spacing4))
                         Text(
                             text = stringResource(R.string.settings_analysis_fps_eye_cap_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (preferences.batterySaver) {
+                        Spacer(modifier = Modifier.height(Dimens.spacing4))
+                        Text(
+                            text = stringResource(R.string.settings_fps_battery_saver_note),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -405,10 +416,15 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                    val chevronRotation by animateFloatAsState(
+                        targetValue = if (showAdvanced) 90f else 0f,
+                        label = "advanced_chevron_rotation",
+                    )
                     Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.rotate(chevronRotation),
                     )
                 }
             }
@@ -758,7 +774,14 @@ fun SettingsScreen(
                             .fillMaxWidth()
                             .clickable {
                                 tickHaptic()
-                                com.aircontrol.runtime.DiagnosticReportBuilder.shareReport(context)
+                                val shared = com.aircontrol.runtime.DiagnosticReportBuilder.shareReport(context)
+                                if (!shared) {
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        R.string.diagnostic_share_failed,
+                                        android.widget.Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
                             },
                         colors = CardDefaults.cardColors(
                             containerColor = MaterialTheme.colorScheme.surfaceVariant,

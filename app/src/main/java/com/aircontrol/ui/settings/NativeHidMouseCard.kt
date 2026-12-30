@@ -64,10 +64,14 @@ internal fun NativeHidMouseCard(viewModel: SettingsViewModel, enabled: Boolean) 
             PackageManager.PERMISSION_GRANTED
 
     var hasBtPermission by remember { mutableStateOf(hasBtConnectPermission()) }
-    DisposableEffect(lifecycleOwner, context) {
+    DisposableEffect(lifecycleOwner, context, enabled) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                hasBtPermission = hasBtConnectPermission()
+                val grantedNow = hasBtConnectPermission()
+                hasBtPermission = grantedNow
+                if (enabled && grantedNow) {
+                    hosts = viewModel.bondedHidHosts()
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -177,10 +181,12 @@ internal fun NativeHidMouseCard(viewModel: SettingsViewModel, enabled: Boolean) 
                     verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(Dimens.spacing8),
                 ) {
                     OutlinedButton(onClick = {
-                        context.startActivity(
-                            Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                        )
+                        runCatching {
+                            context.startActivity(
+                                Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        }
                     }) { Text(stringResource(R.string.settings_native_hid_open_bt)) }
                     OutlinedButton(onClick = {
                         val grantedNow = hasBtConnectPermission()

@@ -135,6 +135,8 @@ class HomeViewModel @Inject constructor(
     private val _lastActionLabel = MutableStateFlow("")
     val lastActionLabel: StateFlow<String> = _lastActionLabel.asStateFlow()
 
+    val thermalStatus: StateFlow<com.aircontrol.tracking.ThermalStatus> = CameraService.thermalStatus
+
     private val _sessionStats = MutableStateFlow(SessionStats())
     val sessionStats: StateFlow<SessionStats> = _sessionStats.asStateFlow()
 
@@ -144,22 +146,36 @@ class HomeViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            CameraService.isRunning.collect { running ->
-                if (running) {
-                    if (sessionStartedAtMs == 0L) {
-                        sessionStartedAtMs = SystemClock.elapsedRealtime()
+            CameraService.serviceState.collect { svc ->
+                when (svc.actualState) {
+                    com.aircontrol.camera.TrackingState.RUNNING -> {
+                        if (sessionStartedAtMs == 0L) {
+                            sessionStartedAtMs = SystemClock.elapsedRealtime() - (_sessionStats.value.uptimeSeconds * 1_000L)
+                        }
+                        startUptimeTimer()
+                        startHandDetectionCollection()
                     }
-                    startUptimeTimer()
-                    startHandDetectionCollection()
-                } else {
-                    sessionStartedAtMs = 0L
-                    stopUptimeTimer()
-                    stopHandDetectionCollection()
-                    _sessionStats.value = SessionStats()
-                    _handDetected.value = false
-                    _liveLandmarks.value = emptyList()
-                    _trackedHands.value = emptyList()
-                    _lastActionLabel.value = ""
+                    com.aircontrol.camera.TrackingState.PAUSING,
+                    com.aircontrol.camera.TrackingState.PAUSED -> {
+                        sessionStartedAtMs = 0L
+                        stopUptimeTimer()
+                        stopHandDetectionCollection()
+                        _handDetected.value = false
+                        _liveLandmarks.value = emptyList()
+                        _trackedHands.value = emptyList()
+                    }
+                    com.aircontrol.camera.TrackingState.STOPPED,
+                    com.aircontrol.camera.TrackingState.FAILED -> {
+                        sessionStartedAtMs = 0L
+                        stopUptimeTimer()
+                        stopHandDetectionCollection()
+                        _sessionStats.value = SessionStats()
+                        _handDetected.value = false
+                        _liveLandmarks.value = emptyList()
+                        _trackedHands.value = emptyList()
+                        _lastActionLabel.value = ""
+                    }
+                    else -> Unit
                 }
             }
         }
@@ -167,7 +183,7 @@ class HomeViewModel @Inject constructor(
         viewModelScope.launch {
             actionDispatcher.dispatchedEvents.collect { actionName ->
                 _sessionStats.update { it.copy(gesturesExecuted = it.gesturesExecuted + 1) }
-                _lastActionLabel.value = actionName.replace('_', ' ')
+                _lastActionLabel.value = actionName
             }
         }
     }
@@ -288,7 +304,11 @@ class HomeViewModel @Inject constructor(
 
             settingsRepository.updateGesturesEnabled(enabled)
             if (enabled) {
-                serviceManager.startTracking()
+                if (CameraService.serviceState.value.actualState == com.aircontrol.camera.TrackingState.PAUSED) {
+                    serviceManager.resumeTracking()
+                } else {
+                    serviceManager.startTracking()
+                }
             } else {
                 serviceManager.stopTracking()
             }

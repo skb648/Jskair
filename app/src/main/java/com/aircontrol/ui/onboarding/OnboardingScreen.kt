@@ -70,6 +70,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
@@ -89,6 +90,7 @@ fun OnboardingScreen(
     val permissionStates by viewModel.permissionStates.collectAsStateWithLifecycle()
     val currentStep by viewModel.currentStep.collectAsStateWithLifecycle()
     val reducedMotion by viewModel.reducedMotion.collectAsStateWithLifecycle()
+    val hapticFeedback by viewModel.hapticFeedback.collectAsStateWithLifecycle()
     val pagerState = rememberPagerState(initialPage = currentStep.coerceIn(0, 3), pageCount = { 4 })
     // Sync pager if ViewModel externally changes step (deep-link)
     LaunchedEffect(currentStep) {
@@ -237,7 +239,9 @@ fun OnboardingScreen(
                 }
             },
             onNext = {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                if (hapticFeedback) {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
                 if (pagerState.currentPage < 3) {
                     scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
                 }
@@ -303,6 +307,7 @@ private fun WelcomeStep(reducedMotion: Boolean = false) {
             text = stringResource(R.string.onboarding_welcome_title),
             style = MaterialTheme.typography.headlineMedium,
             color = MaterialTheme.colorScheme.onBackground,
+            textAlign = TextAlign.Center,
         )
 
         Spacer(modifier = Modifier.height(Dimens.spacing12))
@@ -311,6 +316,7 @@ private fun WelcomeStep(reducedMotion: Boolean = false) {
             text = stringResource(R.string.onboarding_welcome_subtitle),
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
         )
     }
 }
@@ -336,6 +342,7 @@ private fun CameraPermissionStep(
             text = stringResource(R.string.onboarding_camera_title),
             style = MaterialTheme.typography.headlineMedium,
             color = MaterialTheme.colorScheme.onBackground,
+            textAlign = TextAlign.Center,
         )
 
         Spacer(modifier = Modifier.height(Dimens.spacing12))
@@ -344,6 +351,7 @@ private fun CameraPermissionStep(
             text = stringResource(R.string.onboarding_camera_rationale),
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
         )
 
         Spacer(modifier = Modifier.height(Dimens.spacing32))
@@ -398,6 +406,7 @@ private fun AccessibilityPermissionStep(
             text = stringResource(R.string.onboarding_accessibility_title),
             style = MaterialTheme.typography.headlineMedium,
             color = MaterialTheme.colorScheme.onBackground,
+            textAlign = TextAlign.Center,
         )
 
         Spacer(modifier = Modifier.height(Dimens.spacing12))
@@ -406,6 +415,7 @@ private fun AccessibilityPermissionStep(
             text = stringResource(R.string.onboarding_accessibility_rationale),
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
         )
 
         Spacer(modifier = Modifier.height(Dimens.spacing12))
@@ -414,6 +424,7 @@ private fun AccessibilityPermissionStep(
             text = stringResource(R.string.onboarding_accessibility_guide),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
         )
 
         Spacer(modifier = Modifier.height(Dimens.spacing32))
@@ -797,6 +808,7 @@ private fun GestureTutorialStep(
             text = stringResource(R.string.onboarding_tutorial_title),
             style = MaterialTheme.typography.headlineMedium,
             color = MaterialTheme.colorScheme.onBackground,
+            textAlign = TextAlign.Center,
         )
 
         Spacer(modifier = Modifier.height(Dimens.spacing12))
@@ -805,6 +817,7 @@ private fun GestureTutorialStep(
             text = stringResource(R.string.onboarding_tutorial_subtitle),
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
         )
 
         Spacer(modifier = Modifier.height(Dimens.spacing24))
@@ -850,6 +863,7 @@ private fun GestureTutorialStep(
                 text = stringResource(R.string.onboarding_tutorial_permissions_required),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error,
+                textAlign = TextAlign.Center,
             )
             Spacer(modifier = Modifier.height(Dimens.spacing8))
         }

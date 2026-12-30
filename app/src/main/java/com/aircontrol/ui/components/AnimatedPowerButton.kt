@@ -29,6 +29,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.aircontrol.R
@@ -52,19 +54,21 @@ fun AnimatedPowerButton(
     reducedMotion: Boolean = false,
 ) {
     val shouldRotate = isActive && !isPaused && !reducedMotion
-
-    val infiniteTransition = rememberInfiniteTransition(label = "power_rotation")
-
-    // Fix: always invoke animateFloat unconditionally (rules-of-hooks).
-    val rotation by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "power_ring_rotation",
-    )
+    val rotation = if (shouldRotate) {
+        val infiniteTransition = rememberInfiniteTransition(label = "power_rotation")
+        val value by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "power_ring_rotation",
+        )
+        value
+    } else {
+        0f
+    }
 
     val ringColor = when {
         isActive && !isPaused -> MaterialTheme.colorScheme.secondary
@@ -91,6 +95,7 @@ fun AnimatedPowerButton(
             .semantics {
                 this.contentDescription = contentDescription
                 this.stateDescription = stateLabel
+                this.toggleableState = if (isActive && !isPaused) ToggleableState.On else ToggleableState.Off
             }
             .clickable(
                 role = Role.Switch,
@@ -100,16 +105,13 @@ fun AnimatedPowerButton(
     ) {
         // Rotating gradient ring
         Canvas(modifier = Modifier.size(size)) {
-            val strokeWidth = size.toPx() * 0.08f
-            val arcSize = Size(
-                size.toPx() - strokeWidth,
-                size.toPx() - strokeWidth,
-            )
-            val topLeft = Offset(strokeWidth / 2f, strokeWidth / 2f)
+            val d = this.size.minDimension
+            val strokeWidth = d * 0.08f
+            val arcSize = Size(d - strokeWidth, d - strokeWidth)
+            val topLeft = Offset((this.size.width - arcSize.width) / 2f, (this.size.height - arcSize.height) / 2f)
 
             if (isActive && !isPaused) {
-                val angle = if (shouldRotate) rotation else 0f
-                rotate(angle) {
+                rotate(rotation) {
                     drawArc(
                         brush = Brush.sweepGradient(
                             colors = listOf(
@@ -155,14 +157,14 @@ fun AnimatedPowerButton(
             }
         }
 
-        // Power icon in center
+        // Power icon in center (IEC 60417: gap centered at 12 o'clock around the stem)
         Canvas(modifier = Modifier.size(size * 0.4f)) {
             val d = this.size.minDimension
             val stroke = d * 0.10f
             val iconSize = (d - stroke) * 0.46f
             val iconColor = if (isActive) ringColor else inactiveIconColor
 
-            // Vertical line at top
+            // Vertical stem at 12 o'clock
             drawLine(
                 color = iconColor,
                 start = Offset(center.x, center.y - iconSize),
@@ -171,10 +173,10 @@ fun AnimatedPowerButton(
                 cap = StrokeCap.Round,
             )
 
-            // Arc
+            // Sweep -45° -> +225° so the 90° opening stays at 12 o'clock (-90°)
             drawArc(
                 color = iconColor,
-                startAngle = -135f,
+                startAngle = -45f,
                 sweepAngle = 270f,
                 useCenter = false,
                 topLeft = Offset(center.x - iconSize, center.y - iconSize),

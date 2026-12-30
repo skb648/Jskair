@@ -113,6 +113,12 @@ object OemBatteryGuard {
                     "com.vivo.permissionmanager.activity.BgStartUpManagerActivity",
                 ),
             ),
+            Intent().setComponent(
+                ComponentName(
+                    "com.iqoo.secure",
+                    "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity",
+                ),
+            ),
         )
         OemFamily.OPPO_REALME -> listOf(
             Intent().setComponent(

@@ -64,6 +64,7 @@ class DebugViewModel @Inject constructor(
     private val handTracker: HandTracker,
     private val gestureDetector: GestureDetector,
     private val cameraServiceManager: com.aircontrol.service.CameraServiceManager,
+    private val settingsRepository: com.aircontrol.data.repository.SettingsRepository,
     @ApplicationScope private val applicationScope: CoroutineScope,
 ) : ViewModel() {
 
@@ -75,6 +76,14 @@ class DebugViewModel @Inject constructor(
 
     private val _currentFps = MutableStateFlow(24)
     val currentFps: StateFlow<Int> = _currentFps
+
+    init {
+        viewModelScope.launch {
+            settingsRepository.userPreferences.collect { prefs ->
+                _currentFps.value = prefs.analysisFps
+            }
+        }
+    }
 
     private val _isHandDetected = MutableStateFlow(false)
     val isHandDetected: StateFlow<Boolean> = _isHandDetected
@@ -513,7 +522,6 @@ class DebugViewModel @Inject constructor(
         // 2026-09-07 logcat showed on every debug-screen round trip. An idle
         // tracker is released under memory pressure (AirControlApp.onTrimMemory)
         // or on an explicit gesture disable.
-        gestureDetector.reset()
         _isServiceRunning.value = false
 
         // Complete the exclusive handoff only after the last asynchronous
@@ -527,6 +535,7 @@ class DebugViewModel @Inject constructor(
             applicationScope.launch {
                 try {
                     withTimeoutOrNull(3_000L) { idleAtStop.await() }
+                    runCatching { gestureDetector.resetSuspending() }
                     if (shouldRestart) {
                         cameraServiceManager.startTracking()
                         Timber.d("Debug camera closed; requested CameraService handoff back")

@@ -234,6 +234,7 @@ fun CursorLatencyArenaCard(
     cursorState: CursorState,
     modifier: Modifier = Modifier,
     reducedMotion: Boolean = false,
+    hapticEnabled: Boolean = true,
 ) {
     val primaryColor = MaterialTheme.colorScheme.primary
     val successColor = MaterialTheme.colorScheme.secondary
@@ -246,17 +247,21 @@ fun CursorLatencyArenaCard(
     var totalReactionMs by rememberSaveable { mutableLongStateOf(0L) }
     var bestReactionMs by rememberSaveable { mutableLongStateOf(0L) }
 
-    val pulseTransition = rememberInfiniteTransition(label = "arenaPulse")
-    val animatedPulseScale by pulseTransition.animateFloat(
-        initialValue = 0.9f,
-        targetValue = 1.25f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 650, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "pulseScale",
-    )
-    val pulseRadiusScale = if (reducedMotion) 1f else animatedPulseScale
+    val pulseRadiusScale = if (arenaActive && !reducedMotion) {
+        val pulseTransition = rememberInfiniteTransition(label = "arenaPulse")
+        val animatedPulseScale by pulseTransition.animateFloat(
+            initialValue = 0.9f,
+            targetValue = 1.25f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "pulseScale",
+        )
+        animatedPulseScale
+    } else {
+        1f
+    }
 
     fun spawnNextTarget() {
         // Keep target comfortably away from edges and at least 0.22 normalized distance from previous
@@ -281,7 +286,9 @@ fun CursorLatencyArenaCard(
         if (bestReactionMs == 0L || reaction < bestReactionMs) {
             bestReactionMs = reaction
         }
-        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        if (hapticEnabled) {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
         spawnNextTarget()
     }
 
@@ -342,7 +349,9 @@ fun CursorLatencyArenaCard(
 
                 FilledTonalButton(
                     onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        if (hapticEnabled) {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        }
                         if (!arenaActive) {
                             hitsCount = 0
                             totalReactionMs = 0L

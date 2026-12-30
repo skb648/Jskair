@@ -151,6 +151,7 @@ fun CalibrationScreen(
                     CalibrationStep.PALM_DETECT -> PalmDetectStep(
                         handDetected = uiState.handDetected,
                         liveLandmarks = uiState.liveLandmarks,
+                        frameAspectRatio = uiState.frameAspectRatio,
                         engineState = engineState,
                         currentPose = currentPose,
                         pinchProximity = pinchProximity,
@@ -161,6 +162,7 @@ fun CalibrationScreen(
                         progress = uiState.measuringProgress,
                         handDetected = uiState.handDetected,
                         liveLandmarks = uiState.liveLandmarks,
+                        frameAspectRatio = uiState.frameAspectRatio,
                         engineState = engineState,
                         currentPose = currentPose,
                         pinchProximity = pinchProximity,
@@ -173,6 +175,7 @@ fun CalibrationScreen(
                         canProceed = uiState.canProceed,
                         handDetected = uiState.handDetected,
                         liveLandmarks = uiState.liveLandmarks,
+                        frameAspectRatio = uiState.frameAspectRatio,
                         engineState = engineState,
                         currentPose = currentPose,
                         pinchProximity = pinchProximity,
@@ -183,6 +186,7 @@ fun CalibrationScreen(
                     CalibrationStep.COMPLETE -> CompleteStep(
                         handSizeMm = uiState.handSizeMm,
                         pinchDistanceMm = uiState.pinchDistanceMm,
+                        onDone = onNavigateBack,
                     )
                 }
             }
@@ -295,6 +299,7 @@ private fun IntroStep(
 private fun PalmDetectStep(
     handDetected: Boolean,
     liveLandmarks: List<Pair<Float, Float>>,
+    frameAspectRatio: Float,
     engineState: GestureEngineState,
     currentPose: Pose,
     pinchProximity: Float,
@@ -313,6 +318,7 @@ private fun PalmDetectStep(
             pinchProximity = pinchProximity,
             hudHeight = 210.dp,
             reducedMotion = reducedMotion,
+            frameAspectRatio = frameAspectRatio,
         )
 
         Spacer(modifier = Modifier.height(Dimens.spacing24))
@@ -343,6 +349,7 @@ private fun MeasuringStep(
     progress: Float,
     handDetected: Boolean,
     liveLandmarks: List<Pair<Float, Float>>,
+    frameAspectRatio: Float,
     engineState: GestureEngineState,
     currentPose: Pose,
     pinchProximity: Float,
@@ -369,6 +376,7 @@ private fun MeasuringStep(
             pinchProximity = pinchProximity,
             hudHeight = 170.dp,
             reducedMotion = reducedMotion,
+            frameAspectRatio = frameAspectRatio,
         )
 
         Spacer(modifier = Modifier.height(Dimens.spacing16))
@@ -423,6 +431,7 @@ private fun TestGesturesStep(
     canProceed: Boolean,
     handDetected: Boolean,
     liveLandmarks: List<Pair<Float, Float>>,
+    frameAspectRatio: Float,
     engineState: GestureEngineState,
     currentPose: Pose,
     pinchProximity: Float,
@@ -462,6 +471,7 @@ private fun TestGesturesStep(
             lastActionLabel = lastGesture,
             hudHeight = 145.dp,
             reducedMotion = reducedMotion,
+            frameAspectRatio = frameAspectRatio,
         )
 
         Spacer(modifier = Modifier.height(Dimens.spacing16))
@@ -580,6 +590,7 @@ private fun TestGesturesStep(
 private fun CompleteStep(
     handSizeMm: Float,
     pinchDistanceMm: Float,
+    onDone: () -> Unit,
 ) {
     val successColor = MaterialTheme.colorScheme.secondary
     Column(
@@ -604,7 +615,7 @@ private fun CompleteStep(
             Icon(
                 imageVector = Icons.Default.Check,
                 contentDescription = stringResource(R.string.calibration_complete),
-                tint = Color.White,
+                tint = MaterialTheme.colorScheme.onSecondary,
                 modifier = Modifier.size(40.dp),
             )
         }
@@ -638,7 +649,11 @@ private fun CompleteStep(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        text = stringResource(R.string.calibration_mm_format, handSizeMm),
+                        text = if (handSizeMm > 0f) {
+                            stringResource(R.string.calibration_mm_format, handSizeMm)
+                        } else {
+                            stringResource(R.string.calibration_unmeasured)
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -655,7 +670,11 @@ private fun CompleteStep(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        text = stringResource(R.string.calibration_mm_format, pinchDistanceMm),
+                        text = if (pinchDistanceMm > 0f) {
+                            stringResource(R.string.calibration_mm_format, pinchDistanceMm)
+                        } else {
+                            stringResource(R.string.calibration_unmeasured)
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -672,23 +691,39 @@ private fun CompleteStep(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
         )
+
+        Spacer(modifier = Modifier.height(Dimens.spacing24))
+
+        Button(
+            onClick = onDone,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(Dimens.buttonHeight),
+            shape = RoundedCornerShape(Dimens.buttonCornerRadius),
+        ) {
+            Text(stringResource(R.string.calibration_done_button), style = MaterialTheme.typography.titleSmall)
+        }
     }
 }
 
 @Composable
 private fun CalibrationHandIllustration(reducedMotion: Boolean = false) {
     val color = MaterialTheme.colorScheme.primary
-    val infiniteTransition = rememberInfiniteTransition(label = "hand_wave")
-    val animatedWaveOffset by infiniteTransition.animateFloat(
-        initialValue = -5f,
-        targetValue = 5f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(600, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "wave_offset",
-    )
-    val waveOffset = if (reducedMotion) 0f else animatedWaveOffset
+    val waveOffset = if (reducedMotion) {
+        0f
+    } else {
+        val infiniteTransition = rememberInfiniteTransition(label = "hand_wave")
+        val animatedWaveOffset by infiniteTransition.animateFloat(
+            initialValue = -5f,
+            targetValue = 5f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(600, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "wave_offset",
+        )
+        animatedWaveOffset
+    }
 
     Canvas(modifier = Modifier.size(120.dp)) {
         val s = size.minDimension
