@@ -187,7 +187,7 @@ class CustomGestureViewModelTest {
         )
 
         // Start collecting customGestures (WhileSubscribed).
-        val collector = kotlinx.coroutines.launch { vm.customGestures.collect {} }
+        val collector = launch { vm.customGestures.collect {} }
         advanceUntilIdle()
 
         vm.updateName("Gesture 51")
