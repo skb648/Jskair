@@ -64,6 +64,7 @@ class StatusOverlay(
     private var longPressRunnable: Runnable? = null
     private var longPressFired = false
     private var isPaused = false
+    private var isGazeTracking = false
 
     fun setReducedMotion(reduced: Boolean) {
         reducedMotion = reduced
@@ -148,6 +149,16 @@ class StatusOverlay(
         if (!isAdded) addView()
         if (!isAdded) return
         updateAppearance()
+    }
+
+    /**
+     * Reflects live eye-gaze tracking state so eye-only sessions show active status
+     * instead of staying stuck on STANDBY while the hand engine is disarmed.
+     */
+    fun updateGazeTracking(tracking: Boolean) {
+        if (isGazeTracking == tracking) return
+        isGazeTracking = tracking
+        if (isAdded) updateAppearance()
     }
 
     /**
@@ -393,6 +404,13 @@ class StatusOverlay(
                     "${context.getString(R.string.status_pill_arming)}$poseSuffix",
                     android.graphics.Color.parseColor("#F59E0B"),
                     if (dark) android.graphics.Color.parseColor("#FDE68A") else android.graphics.Color.parseColor("#92400E"),
+                )
+            }
+            isGazeTracking -> {
+                Triple(
+                    context.getString(R.string.status_pill_eye_active),
+                    android.graphics.Color.parseColor("#00E5FF"),
+                    if (dark) android.graphics.Color.parseColor("#F8FAFC") else android.graphics.Color.parseColor("#0F172A"),
                 )
             }
             else -> {
@@ -650,6 +668,7 @@ class StatusOverlay(
             BlockReason.ACCESSIBILITY_SERVICE_UNAVAILABLE -> context.getString(R.string.block_reason_service_unavailable)
             BlockReason.PINCH_MOVED_TOO_FAST -> context.getString(R.string.block_reason_pinch_moved_too_fast)
             BlockReason.PROTECTED_SCREEN_BLOCKED -> context.getString(R.string.block_reason_protected_screen_blocked)
+            BlockReason.DWELL_CONTENT_CHANGED -> context.getString(R.string.block_reason_dwell_content_changed)
         }
     }
 }

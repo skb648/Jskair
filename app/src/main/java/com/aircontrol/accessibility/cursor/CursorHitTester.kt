@@ -47,13 +47,21 @@ object CursorHitTester {
 }
 
 /** Reads ONLY scalar facts — no node object escapes this function. */
-private fun snapshotOf(node: AccessibilityNodeInfo): CursorNodeSnapshot = CursorNodeSnapshot(
-    className = node.className?.toString() ?: "",
-    isClickable = node.isClickable,
-    isEnabled = node.isEnabled,
-    isEditable = node.isEditable,
-    hasClickAction = node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK },
-)
+private fun snapshotOf(node: AccessibilityNodeInfo): CursorNodeSnapshot {
+    val rect = Rect()
+    node.getBoundsInScreen(rect)
+    return CursorNodeSnapshot(
+        className = node.className?.toString() ?: "",
+        isClickable = node.isClickable,
+        isEnabled = node.isEnabled,
+        isEditable = node.isEditable,
+        hasClickAction = node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK },
+        boundsLeft = rect.left,
+        boundsTop = rect.top,
+        boundsRight = rect.right,
+        boundsBottom = rect.bottom,
+    )
+}
 
 /** Adapts a platform window to the pure walk's view (file-private). */
 private class WindowAdapter(private val window: AccessibilityWindowInfo) : CursorHitWindowSource {

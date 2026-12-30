@@ -59,6 +59,15 @@ class CursorDotView(
             }
         }
 
+    /** Show a subtle aiming reticle in eye-tracking mode even when not hovering a target. */
+    var isEyeMode: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
+
     /** Normalized pinch tension (0.0 = fingers open, 1.0 = fingertips touching). */
     var pinchProximity: Float = 0f
         set(value) {
@@ -375,7 +384,7 @@ class CursorDotView(
         val anchor = CursorGeometry.hotspotPx(density)
 
         // 1. Tactical HUD Reticle & Pinch Tension Ring (centered on hotspot)
-        val showHudRing = isArmed || pinchProximity > 0.05f || isHoveringTarget || icon == CursorIcon.HAND
+        val showHudRing = isEyeMode || isArmed || pinchProximity > 0.05f || isHoveringTarget || icon == CursorIcon.HAND
         if (showHudRing) {
             val baseRadius = HUD_BASE_RADIUS_DP * density
             // Contract the HUD ring smoothly as thumb & index finger converge
@@ -400,7 +409,11 @@ class CursorDotView(
                 pinchProximity >= 0.80f -> pinchReadyTint
                 else -> hoverLockTint
             }
-            val baseAlpha = if (isHoveringTarget || icon == CursorIcon.HAND || pinchProximity > 0.1f) 210 else 115
+            val baseAlpha = when {
+                isHoveringTarget || icon == CursorIcon.HAND || pinchProximity > 0.1f -> 210
+                isEyeMode -> 150
+                else -> 115
+            }
             hudRingPaint.alpha = baseAlpha
 
             val sweepAngle = 52f + 34f * pinchProximity

@@ -41,6 +41,8 @@ class CursorHoverMonitor(
     private val onIcon: (CursorIcon) -> Unit,
     private val workDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val uiDispatcher: CoroutineDispatcher = Dispatchers.Main,
+    private val clockMs: ((fallbackMs: Long) -> Long)? = null,
+    private val arrowHysteresisMs: Long = 0L,
 ) {
     private data class ResolveRequest(
         val x: Float,
@@ -67,6 +69,7 @@ class CursorHoverMonitor(
     private var nextSeq = 0L
 
     @Volatile private var lastIcon: CursorIcon = CursorIcon.ARROW
+    @Volatile private var pendingArrowSinceMs: Long = -1L
 
     /** Feed an applied cursor position (screen px, main thread, ≤60 Hz). */
     fun onCursorPosition(x: Float, y: Float, nowMs: Long) {
@@ -87,8 +90,9 @@ class CursorHoverMonitor(
     private fun launchResolve(request: ResolveRequest) {
         monitorScope.launch(workDispatcher) {
             val snapshot = runCatching { snapshotProvider(request.x, request.y) }.getOrNull()
-            // Throttle bookkeeping from the position this scan was started for.
-            policy.markResolved(request.x, request.y, request.nowMs)
+            val resolvedAtMs = clockMs?.invoke(request.nowMs) ?: request.nowMs
+            // Throttle bookkeeping from completion time so slow binder walks back off cleanly.
+            policy.markResolved(request.x, request.y, resolvedAtMs)
 
             var next: ResolveRequest? = null
             var mayApply = true
@@ -120,8 +124,27 @@ class CursorHoverMonitor(
             if (mayApply) {
                 val icon = snapshot?.let(CursorContextResolver::resolve) ?: CursorIcon.ARROW
                 if (icon != lastIcon) {
-                    lastIcon = icon
-                    withContext(uiDispatcher) { onIcon(icon) }
+                    val shouldEmit = if (icon == CursorIcon.ARROW && arrowHysteresisMs > 0L) {
+                        val startedAt = pendingArrowSinceMs
+                        if (startedAt < 0L) {
+                            pendingArrowSinceMs = resolvedAtMs
+                            false
+                        } else if (resolvedAtMs - startedAt >= arrowHysteresisMs) {
+                            pendingArrowSinceMs = -1L
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        pendingArrowSinceMs = -1L
+                        true
+                    }
+                    if (shouldEmit) {
+                        lastIcon = icon
+                        withContext(uiDispatcher) { onIcon(icon) }
+                    }
+                } else {
+                    pendingArrowSinceMs = -1L
                 }
             }
             next?.let { launchResolve(it) }

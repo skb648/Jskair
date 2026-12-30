@@ -81,6 +81,20 @@ class CursorOverlay(
     private val hideDelayMs = 180L
     private var reducedMotion = false
     private var directVsyncSnap = false
+    private var eyeMode = false
+    private var initialDtSec = computeInitialDtSec()
+
+    private fun computeInitialDtSec(): Float {
+        val hz = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                context.display?.refreshRate
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay?.refreshRate
+            }
+        }.getOrNull()?.takeIf { it.isFinite() && it >= 30f } ?: 60f
+        return (1f / hz.coerceIn(30f, 240f)).coerceIn(0.004f, 0.034f)
+    }
 
     private val frameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
@@ -91,7 +105,7 @@ class CursorOverlay(
             val dtSec = if (lastFrameNanos > 0L) {
                 ((frameTimeNanos - lastFrameNanos) * 1e-9f).coerceIn(0.001f, 0.050f)
             } else {
-                0.008f
+                initialDtSec
             }
             lastFrameNanos = frameTimeNanos
 
@@ -266,6 +280,7 @@ class CursorOverlay(
         if (width <= 0 || height <= 0) return
         screenWidth = width
         screenHeight = height
+        initialDtSec = computeInitialDtSec()
         if (hasInitialized) {
             currentScreenX = CursorGeometry.clampToScreen(currentScreenX, screenWidth)
             currentScreenY = CursorGeometry.clampToScreen(currentScreenY, screenHeight)
@@ -308,6 +323,12 @@ class CursorOverlay(
         directVsyncSnap = direct
     }
 
+    fun setEyeMode(active: Boolean) {
+        if (eyeMode == active) return
+        eyeMode = active
+        cursorView?.isEyeMode = active
+    }
+
     fun remove() {
         visibilityMachine.onRemoved()
         stopVsyncLoop()
@@ -334,6 +355,7 @@ class CursorOverlay(
 
         val dot = CursorDotView(context, density).apply {
             icon = this@CursorOverlay.icon
+            isEyeMode = this@CursorOverlay.eyeMode
             setReducedMotion(reducedMotion)
         }
         val size = CursorGeometry.viewSizePx(density)

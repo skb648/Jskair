@@ -125,16 +125,17 @@ class GestureControlAccessibilityService : AccessibilityService() {
         deadZoneNormalized = com.aircontrol.data.model.CursorResponseProfile.BALANCED.deadZoneNormalized,
     )
 
-    // Gaze smoothing for "eye is mouse" mode.
+    // Gaze smoothing for "eye is mouse" mode (profile-driven, fast velocity breakout).
     private val gazeCursorSmoother = CursorSmoother(
-        minCutoff = GAZE_SMOOTHER_MIN_CUTOFF,
-        beta = GAZE_SMOOTHER_BETA,
-        leadMs = 0f,
-        deadZoneNormalized = GAZE_FIXATION_DEAD_ZONE,
+        minCutoff = com.aircontrol.data.model.CursorResponseProfile.BALANCED.gazeMinCutoff,
+        beta = com.aircontrol.data.model.CursorResponseProfile.BALANCED.gazeBeta,
+        leadMs = com.aircontrol.data.model.CursorResponseProfile.BALANCED.gazeLeadMs,
+        deadZoneNormalized = com.aircontrol.data.model.CursorResponseProfile.BALANCED.gazeDeadZoneNormalized,
+        dCutoff = GAZE_SMOOTHER_D_CUTOFF,
     )
 
-    // Blink detector for blink-to-click.
-    private val blinkDetector = com.aircontrol.tracking.BlinkDetector()
+    // Blink detector for blink-to-click (2-frame closure debounce rejects single-frame EAR glitches).
+    private val blinkDetector = com.aircontrol.tracking.BlinkDetector(closureDebounceFrames = 2)
 
     @Volatile private var gazeCalibration = com.aircontrol.tracking.GazeCalibration.UNAVAILABLE
 
@@ -182,11 +183,39 @@ class GestureControlAccessibilityService : AccessibilityService() {
     // dwell fires, the tap is cancelled instead of hitting new content the
     // user never selected (Midas-touch).
     @Volatile private var dwellContentStamp: String? = null
-    @Volatile private var lastKeyboardWindowCheckMs = 0L
-    @Volatile private var keyboardWindowOverCursor = false
+    @Volatile private var cachedImeRect: android.graphics.Rect? = null
+    @Volatile private var cachedHoverTargetBounds: android.graphics.Rect? = null
+    @Volatile private var cachedContentStamp: String? = null
+    @Volatile private var cachedStampX: Float = Float.NaN
+    @Volatile private var cachedStampY: Float = Float.NaN
     @Volatile private var lastSentDwellProgress = -1f
+    @Volatile private var pendingDwellProgress = 0f
+    private val dwellProgressRunnable = Runnable {
+        cursorOverlay?.setDwellProgress(pendingDwellProgress)
+    }
     @Volatile private var pinchLatchedEyeMode = false
     @Volatile private var lastAppliedGazeCalibration: String? = null
+    @Volatile private var loadedPersonalizedModel: com.aircontrol.tracking.PersonalizedGazeCalibrationModel? = null
+    @Volatile private var lastPersonalizedModelOrientationLandscape: Boolean? = null
+    @Volatile private var gazeDwellSpikeFrames: Int = 0
+    @Volatile private var dwellAnchorX: Float = Float.NaN
+    @Volatile private var dwellAnchorY: Float = Float.NaN
+    @Volatile private var dwellRearmRequired: Boolean = false
+    @Volatile private var dwellResetCooldownUntilMs: Long = 0L
+    @Volatile private var lastGazeSampleTimeMs: Long = 0L
+    @Volatile private var pendingGazeTimestampMs: Long = 0L
+    @Volatile private var gazeFrameScheduled: Boolean = false
+    private val gazeFrameCallback = android.view.Choreographer.FrameCallback {
+        gazeFrameScheduled = false
+        applyLatestGazeTarget()
+    }
+    private val scheduleGazeChoreographerRunnable = Runnable {
+        if (!gazeFrameScheduled) {
+            gazeFrameScheduled = true
+            android.view.Choreographer.getInstance().postFrameCallback(gazeFrameCallback)
+        }
+    }
+    private var displayListener: android.hardware.display.DisplayManager.DisplayListener? = null
     private val dwellStateLock = Any()
 
     /** Fix (audit #10): last main-thread dwell-ring paint (real ~30fps gate). */
@@ -268,13 +297,15 @@ class GestureControlAccessibilityService : AccessibilityService() {
         }
 
         @Synchronized
-        fun nearest(referenceTimeMs: Long, lookbackMs: Long): Pair<Float, Float>? {
+        fun nearest(referenceTimeMs: Long, lookbackMs: Long, maxAgeMs: Long = MAX_HISTORY_AGE_MS): Pair<Float, Float>? {
             if (size == 0) return null
             val targetTime = referenceTimeMs - lookbackMs
             var bestIndex = -1
             var bestDistance = Long.MAX_VALUE
             for (i in 0 until size) {
                 val index = (next - 1 - i + capacity) % capacity
+                val ageMs = kotlin.math.abs(referenceTimeMs - times[index])
+                if (ageMs > maxAgeMs) continue
                 val distance = kotlin.math.abs(times[index] - targetTime)
                 if (distance < bestDistance) {
                     bestDistance = distance
@@ -500,6 +531,7 @@ class GestureControlAccessibilityService : AccessibilityService() {
         try {
             startTrackingPipeline()
             registerScreenStateReceiver()
+            registerDisplayListener()
             startCameraWatchdog()
             StageLog.success(
                 StageLog.Stage.PIPELINE_INIT, COMPONENT,
@@ -508,6 +540,7 @@ class GestureControlAccessibilityService : AccessibilityService() {
         } catch (failure: Throwable) {
             StageLog.failure(StageLog.Stage.PIPELINE_INIT, COMPONENT, error = failure)
             CrashGuard.report("pipeline init", failure)
+            runCatching { unregisterDisplayListener() }
             runCatching { unregisterScreenStateReceiver() }
             runCatching { stopTrackingPipeline() }
                 .onFailure { StageLog.failure(StageLog.Stage.PIPELINE_INIT, COMPONENT, "stopTrackingPipeline after failure", it) }
@@ -518,6 +551,7 @@ class GestureControlAccessibilityService : AccessibilityService() {
                 delay(2_000L)
                 startTrackingPipeline()
                 registerScreenStateReceiver()
+                registerDisplayListener()
                 startCameraWatchdog()
             }
         }
@@ -635,7 +669,10 @@ class GestureControlAccessibilityService : AccessibilityService() {
         cursorFreezeJob = null
         isCursorFrozen = false
         pinchLatchedEyeMode = false
+        gazeFrameScheduled = false
+        runCatching { android.view.Choreographer.getInstance().removeFrameCallback(gazeFrameCallback) }
         mainHandler.removeCallbacksAndMessages(null)
+        unregisterDisplayListener()
         unregisterScreenStateReceiver()
         stopTrackingPipeline(isDestroy = isDestroy)
         runCatching { nativeHidMouseController?.stop() }
@@ -684,7 +721,17 @@ class GestureControlAccessibilityService : AccessibilityService() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         Timber.i("Configuration changed — recomputing coordinate mapping")
+        handleDisplayGeometryChanged(force = true)
+    }
+
+    private fun handleDisplayGeometryChanged(force: Boolean) {
+        val prevW = screenWidth
+        val prevH = screenHeight
         updateScreenMetrics()
+        if (!force && prevW == screenWidth && prevH == screenHeight) {
+            cursorOverlay?.updateScreenSize(screenWidth, screenHeight)
+            return
+        }
         // Reset both hand and gaze smoothers + history so post-rotation landmarks don't cause a jump (fix #63).
         cursorSmoother.reset()
         gazeCursorSmoother.reset()
@@ -694,14 +741,70 @@ class GestureControlAccessibilityService : AccessibilityService() {
         gazeDriftOffsetX = 0f
         gazeDriftOffsetY = 0f
         hoverActive = false
-        keyboardWindowOverCursor = false
-        lastKeyboardWindowCheckMs = 0L
+        cachedImeRect = null
+        cachedHoverTargetBounds = null
+        cachedContentStamp = null
         pinchLatchedEyeMode = false
         lastGazeActionable = false
         resetDwellState()
+        syncPersonalizedModelForOrientation()
         (cursorController as? com.aircontrol.control.CursorControllerImpl)?.clearPinClick()
         cursorOverlay?.updateScreenSize(screenWidth, screenHeight)
         statusOverlay?.reposition()
+    }
+
+    private fun syncPersonalizedModelForOrientation() {
+        val model = loadedPersonalizedModel
+        if (model == null) {
+            lastPersonalizedModelOrientationLandscape = null
+            faceTracker?.updatePersonalizedModel(null)
+            return
+        }
+        val currentLandscape = if (screenWidth > 0 && screenHeight > 0) screenWidth > screenHeight else null
+        val modelLandscape = if (model.screenWidthPx > 0 && model.screenHeightPx > 0) {
+            model.screenWidthPx > model.screenHeightPx
+        } else {
+            null
+        }
+        if (currentLandscape != null && modelLandscape != null && currentLandscape != modelLandscape) {
+            Timber.i(
+                "Personalized gaze model skipped for mismatched orientation (model=%dx%d, screen=%dx%d)",
+                model.screenWidthPx,
+                model.screenHeightPx,
+                screenWidth,
+                screenHeight,
+            )
+            lastPersonalizedModelOrientationLandscape = currentLandscape
+            faceTracker?.updatePersonalizedModel(null)
+        } else {
+            lastPersonalizedModelOrientationLandscape = currentLandscape
+            faceTracker?.updatePersonalizedModel(model)
+        }
+    }
+
+    private fun registerDisplayListener() {
+        if (displayListener != null) return
+        val dm = getSystemService(DISPLAY_SERVICE) as? android.hardware.display.DisplayManager ?: return
+        val listener = object : android.hardware.display.DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = Unit
+            override fun onDisplayRemoved(displayId: Int) = Unit
+            override fun onDisplayChanged(displayId: Int) {
+                if (displayId == android.view.Display.DEFAULT_DISPLAY) {
+                    handleDisplayGeometryChanged(force = false)
+                }
+            }
+        }
+        runCatching {
+            dm.registerDisplayListener(listener, mainHandler)
+            displayListener = listener
+        }
+    }
+
+    private fun unregisterDisplayListener() {
+        val listener = displayListener ?: return
+        displayListener = null
+        val dm = getSystemService(DISPLAY_SERVICE) as? android.hardware.display.DisplayManager ?: return
+        runCatching { dm.unregisterDisplayListener(listener) }
     }
 
     // ---------- Tracking pipeline ----------
@@ -770,6 +873,7 @@ class GestureControlAccessibilityService : AccessibilityService() {
                     gazeCursorSmoother.reset()
                 }
                 gazeCalibration = newGazeCal
+                faceTracker?.setAffineCalibrationActive(newGazeCal.isCalibrated)
 
                 // Fix A5: push the persisted personalized gaze model into the
                 // tracker. Parsed once per change (not per emission); a stale or
@@ -793,7 +897,8 @@ class GestureControlAccessibilityService : AccessibilityService() {
                             null
                         }
                     }
-                    faceTracker?.updatePersonalizedModel(model)
+                    loadedPersonalizedModel = model
+                    syncPersonalizedModelForOrientation()
                 }
 
                 if (!prefs.dwellEnabled || !prefs.gesturesEnabled) {
@@ -857,6 +962,7 @@ class GestureControlAccessibilityService : AccessibilityService() {
                                     }
                                 }
                                 updatePaused(CameraService.isPaused.value)
+                                updateGazeTracking(_gazeTracking.value)
                                 updateState(gestureDetector?.engineState?.value ?: GestureEngineState.DISARMED)
                             }
                         } else if (!prefs.statusPillEnabled && statusOverlay != null) {
@@ -878,8 +984,16 @@ class GestureControlAccessibilityService : AccessibilityService() {
                             cursorController?.hide()
                         }
                     }.onFailure { CrashGuard.report("cursor overlay", it) }
+                    val eyeModeActive = prefs.eyeTrackingEnabled && (prefs.cursorEnabled || prefs.blinkClickEnabled)
                     applyCursorSmoothing(prefs.cursorSmoothing, prefs.cursorResponseProfile)
-                    cursorOverlay?.setDirectVsyncSnap(prefs.cursorResponseProfile.directVsyncSnap)
+                    cursorOverlay?.setEyeMode(eyeModeActive)
+                    cursorOverlay?.setDirectVsyncSnap(
+                        if (eyeModeActive) {
+                            prefs.cursorResponseProfile.gazeDirectVsyncSnap
+                        } else {
+                            prefs.cursorResponseProfile.directVsyncSnap
+                        },
+                    )
                     cursorOverlay?.setReducedMotion(prefs.reducedMotion)
                     statusOverlay?.setReducedMotion(prefs.reducedMotion)
                     // Fix B-1: the armed ring on the cursor dot was never driven,
@@ -1177,6 +1291,17 @@ class GestureControlAccessibilityService : AccessibilityService() {
             }
         })
 
+        // Live eye-gaze tracking state → tactical HUD status pill (eye-only mode).
+        pipelineJobs.add(serviceScope.launchGuarded("gaze tracking pill", restart = true) {
+            gazeTracking.collectGuarded("gaze tracking pill") { tracking ->
+                withContext(Dispatchers.Main) {
+                    if (currentPreferences.statusPillEnabled) {
+                        statusOverlay?.updateGazeTracking(tracking)
+                    }
+                }
+            }
+        })
+
         // Gaze "eye is mouse" collector.
         pipelineJobs.add(serviceScope.launchGuarded("gaze", restart = true) {
             faceTracker?.gazePoints?.collectGuarded("gaze") gaze@{ gaze ->
@@ -1193,7 +1318,7 @@ class GestureControlAccessibilityService : AccessibilityService() {
                         setGazeTracking(false)
                         return@gaze
                     }
-                    if (!gaze.isDetected) {
+                    if (!gaze.eligibility.updatesCursor) {
                         // Fix A6: hysteresis. A single borderline frame (face
                         // slightly small, one eye occluded) used to hide the dot
                         // outright, and the 200 ms fade-in/out then fought the
@@ -1207,6 +1332,7 @@ class GestureControlAccessibilityService : AccessibilityService() {
                             gazeMissCount = 0
                             faceStableSinceMs = 0L
                             lastGazeActionable = false
+                            lastGazeSampleTimeMs = 0L
                             recordBlockReason(BlockReason.FACE_LOST) // Fix (verified E2)
                             // P0-3: a queued gaze move must die with the transition, or the frame
                             // callback would re-show the cursor the frame after it was hidden.
@@ -1223,8 +1349,6 @@ class GestureControlAccessibilityService : AccessibilityService() {
                             // that was in progress when tracking was lost — a closure
                             // interrupted by a tracking gap is not a continuous
                             // blink, and re-acquisition must not fire a stale click.
-                            // Only THIS transition may abort; per-frame uncertain
-                            // states (above) never touch the detector.
                             blinkDetector.abortInProgressBlink()
                             gazeWasLost = true
                             if (BuildConfig.DEBUG) {
@@ -1232,78 +1356,79 @@ class GestureControlAccessibilityService : AccessibilityService() {
                             }
                             // Fix (audit #5): on re-acquisition the cursor must
                             // REAPPEAR where the face is now — not teleport there.
-                            // Prime the (reset) smoother for a couple of frames
-                            // while the overlay stays hidden, then show in place.
                             gazeReacquireFrames = GAZE_REACQUIRE_PRIME_FRAMES
                         }
                         return@gaze
                     }
                     gazeMissCount = 0
                     val sampleTimeMs = if (gaze.timestampMs > 0L) gaze.timestampMs else SystemClock.elapsedRealtime()
+                    val prevSampleMs = lastGazeSampleTimeMs
+                    if (prevSampleMs > 0L && sampleTimeMs > prevSampleMs) {
+                        val observedDt = sampleTimeMs - prevSampleMs
+                        if (observedDt in 16L..350L) {
+                            gazeCursorSmoother.updateExpectedFrameIntervalMs(observedDt)
+                        }
+                    }
+                    lastGazeSampleTimeMs = sampleTimeMs
                     lastFaceDetectedMs = SystemClock.elapsedRealtime()
-                    setGazeTracking(true)
-                    // Issue 5: note the re-acquisition for debug telemetry (the
-                    // teleport displacement is measured on the next smoothed sample).
-                    if (gazeWasLost) {
+                    val showsCursor = gaze.eligibility.showsCursor
+                    if (showsCursor) {
+                        setGazeTracking(true)
+                    }
+                    // Issue 5: note the re-acquisition for debug telemetry.
+                    if (gazeWasLost && showsCursor) {
                         gazeWasLost = false
                         if (BuildConfig.DEBUG) gazeSmoothingMetrics.onReacquired()
                     }
 
                     // Phase 5: displaying the dot and TAPPING with it are different
-                    // risk levels, so they are gated separately. `isActionable` is
-                    // false when the head is turned far, the eyes disagree, or the
-                    // personalized prediction is being held — none of which should
-                    // stop the cursor from moving, but all of which should stop a
-                    // blind tap from landing in the wrong place.
+                    // risk levels, so they are gated separately. UPDATE_ONLY keeps
+                    // the smoother warm silently without triggering blink/dwell or
+                    // hiding flicker.
                     val gazeActionable = gaze.isActionable
-                    if (!currentPreferences.blinkClickEnabled) {
-                        lastGazeActionable = false
+                    if (!showsCursor || !currentPreferences.blinkClickEnabled) {
+                        if (!currentPreferences.blinkClickEnabled) lastGazeActionable = false
                     } else {
                         val wasClosedBefore = blinkDetector.isClosed()
-                        // Fix A7: measure blink duration on the monotonic sample clock.
-                        val blinkResult = blinkDetector.update(gaze.ear, sampleTimeMs)
+                        // Fix A7 + downward gaze droop compensation.
+                        val blinkResult = blinkDetector.update(gaze.ear, sampleTimeMs, gazeCursorY)
                         if (!wasClosedBefore && !blinkDetector.isClosed()) {
                             lastGazeActionable = gazeActionable
                         }
                         if (blinkResult == com.aircontrol.tracking.BlinkResult.CLICK && !gazeActionable && !lastGazeActionable) {
-                            // A completed blink at an untrusted position must not
-                            // fire. Consume it (the detector already has) and say so
-                            // in the pill, rather than clicking something arbitrary.
                             Timber.d("Blink click suppressed: gaze not actionable before or after blink")
                             recordBlockReason(BlockReason.EYE_NOT_STABLE)
                             resetDwellState()
                             return@gaze
                         } else if (blinkResult == com.aircontrol.tracking.BlinkResult.CLICK) {
-                            // Compare eye movement against blink closure START (not completion):
-                            // minBlinkMs (~120ms) already exceeds BLINK_INTENT_STILLNESS_MS (90ms).
                             val closureStart = blinkDetector.lastBlinkClosureStartMs
                             if (closureStart > 0L && lastGazeMoveMs > 0L &&
                                 closureStart - lastGazeMoveMs in -250L until BLINK_INTENT_STILLNESS_MS
                             ) {
                                 Timber.d("Blink during eye movement ignored (not intentional)")
-                                // Fix (verified E1/E2): no more silent blink drops.
                                 recordBlockReason(BlockReason.BLINK_DURING_MOVEMENT)
                                 resetDwellState()
                                 return@gaze
                             }
-                            // Issue 7: Pre-blink position rollback. Irises drop as eyelids close,
-                            // causing cursor distortion in the last frame before complete closure.
-                            // Dispatch tap at the rock-solid gaze coordinate from right before closure began.
                             val tapTarget = if (closureStart > 0L) {
                                 getGazeBefore(closureStart, PRE_BLINK_LOOKBACK_MS) ?: (gazeCursorX to gazeCursorY)
                             } else {
                                 gazeCursorX to gazeCursorY
                             }
-                            if (isCursorOverKeyboardPixels(tapTarget.first * screenWidth, tapTarget.second * screenHeight)) {
+                            val tapPxX = tapTarget.first * screenWidth
+                            val tapPxY = tapTarget.second * screenHeight
+                            if (isCursorOverCachedKeyboardPixels(tapPxX, tapPxY)) {
                                 Timber.d("Blink click suppressed over soft keyboard")
                                 resetDwellState()
                                 return@gaze
                             }
-                            actionDispatcher?.dispatchBlinkTap(tapTarget.first, tapTarget.second, screenWidth, screenHeight)
+                            val tapped = actionDispatcher?.dispatchBlinkTap(tapTarget.first, tapTarget.second, screenWidth, screenHeight) == true
+                            if (tapped) {
+                                maybeNudgeDriftTowardHoverTarget(tapTarget.first, tapTarget.second)
+                            }
                             resetDwellState()
                             return@gaze
                         } else if (blinkResult == com.aircontrol.tracking.BlinkResult.TOO_SHORT) {
-                            // Natural reflexive blinks are short; keep dwell progress intact and avoid pill spam.
                             Timber.d("Natural short blink ignored without resetting dwell")
                         } else if (blinkResult == com.aircontrol.tracking.BlinkResult.TOO_LONG) {
                             recordBlockReason(BlockReason.BLINK_TOO_LONG)
@@ -1311,26 +1436,30 @@ class GestureControlAccessibilityService : AccessibilityService() {
                             return@gaze
                         }
                     }
-                    if (currentPreferences.blinkClickEnabled && blinkDetector.isClosed())
+                    if (showsCursor && currentPreferences.blinkClickEnabled && blinkDetector.isClosed()) {
                         return@gaze
-
-                    // Fix A5: personalized predictions are already screen-space;
-                    // only the legacy ratio path needs gain/invert/affine/parallax warp.
-                    val (rawNx, rawNy) = if (gaze.personalized) {
-                        gaze.x.coerceIn(0f, 1f) to gaze.y.coerceIn(0f, 1f)
-                    } else {
-                        mapGazeToDisplay(gaze.x, gaze.y)
                     }
-                    val (nx, ny) = if (gaze.personalized) {
-                        rawNx to rawNy
-                    } else {
-                        applyGazeParallaxCorrection(rawNx, rawNy)
-                    }
-                    // Velocity-adaptive One Euro smoothing — zero lag during eye movements, rock-solid at rest.
-                    val (smoothX, smoothY) = gazeCursorSmoother.filter(nx, ny, sampleTimeMs)
 
-                    val finalGazeX = smoothX
-                    val finalGazeY = smoothY
+                    // Fix A5: personalized predictions are already screen-space (with gentle
+                    // progressive corner-reach ramp); affine-calibrated coords skip legacy parallax;
+                    // uncalibrated ratios run through continuous parallax + soft edge assist.
+                    val (nx, ny) = when {
+                        gaze.personalized -> expandPersonalizedCorners(
+                            gaze.x.coerceIn(0f, 1f),
+                            gaze.y.coerceIn(0f, 1f),
+                        )
+                        gazeCalibration.isCalibrated -> mapGazeToDisplay(gaze.x, gaze.y)
+                        else -> {
+                            val (rawNx, rawNy) = mapGazeToDisplay(gaze.x, gaze.y)
+                            applyGazeParallaxCorrection(rawNx, rawNy)
+                        }
+                    }
+                    // Velocity-adaptive One Euro smoothing weighted by tracking confidence.
+                    val (smoothX, smoothY) = gazeCursorSmoother.filter(nx, ny, sampleTimeMs, gaze.confidence)
+
+                    // Subtle magnetic target gravity toward nearby enabled clickable node center
+                    // without disturbing the smoother's internal filter state.
+                    val (finalGazeX, finalGazeY) = applyTargetGravity(smoothX, smoothY)
                     fixationAnchorX = smoothX
                     fixationAnchorY = smoothY
 
@@ -1338,14 +1467,8 @@ class GestureControlAccessibilityService : AccessibilityService() {
                     gazeCursorY = finalGazeY
                     recordGazeHistory(finalGazeX, finalGazeY, sampleTimeMs)
 
-                    // Issue 5: debug-only telemetry of the RAW signal vs the
-                    // FILTERED cursor (raw velocity, filter lag, rest jitter).
-                    // No allocation, release builds skip it entirely.
                     if (BuildConfig.DEBUG) {
                         gazeSmoothingMetrics.onSample(nx, ny, smoothX, smoothY, sampleTimeMs)
-                        // Phase 1: the smoothing/overlay half of this frame is folded
-                        // into the tracker's sample, so the reported latency is the
-                        // one the user actually experiences.
                         val heldByDeadZone = (smoothX == prevGazeX && smoothY == prevGazeY) &&
                             (nx != prevGazeX || ny != prevGazeY)
                         faceTracker?.diagnostics?.completeCursorSample(
@@ -1355,6 +1478,7 @@ class GestureControlAccessibilityService : AccessibilityService() {
                             smoothingOutputX = smoothX,
                             smoothingOutputY = smoothY,
                             reason = when {
+                                !showsCursor -> com.aircontrol.tracking.GazeDiagnostics.RejectionReason.CONFIDENCE_REJECTED
                                 gazeReacquireFrames > 0 -> com.aircontrol.tracking.GazeDiagnostics.RejectionReason.CURSOR_REACQUIRING
                                 heldByDeadZone -> com.aircontrol.tracking.GazeDiagnostics.RejectionReason.SMOOTHING_HELD
                                 else -> com.aircontrol.tracking.GazeDiagnostics.RejectionReason.CURSOR_UPDATED
@@ -1363,56 +1487,44 @@ class GestureControlAccessibilityService : AccessibilityService() {
                         gazeDiagnosticsSnapshot()?.let { Timber.d(it) }
                     }
 
-                    // Fix (audit #6): track when the gaze was last seen MOVING —
-                    // the blink-click intent gate above reads this.
-                    val gazeMoveDist = kotlin.math.sqrt(
-                        (smoothX - prevGazeX) * (smoothX - prevGazeX) +
-                            (smoothY - prevGazeY) * (smoothY - prevGazeY),
-                    )
-                    if (gazeMoveDist > GAZE_MOVE_EPSILON) {
+                    // Track meaningful eye motion while ignoring tiny downward-only eyelid droop.
+                    val moveDx = smoothX - prevGazeX
+                    val moveDy = smoothY - prevGazeY
+                    val gazeMoveDist = kotlin.math.sqrt(moveDx * moveDx + moveDy * moveDy)
+                    val likelyEyelidDroop = moveDy > 0f &&
+                        kotlin.math.abs(moveDx) < moveDy * 0.5f &&
+                        gazeMoveDist < 0.025f
+                    if (gazeMoveDist > GAZE_MOVE_EPSILON && !likelyEyelidDroop) {
                         lastGazeMoveMs = sampleTimeMs
                     }
                     prevGazeX = smoothX
                     prevGazeY = smoothY
 
-                    // Fix (audit #5): first frames after re-acquisition update the
-                    // position quietly (overlay hidden) — the cursor then appears
-                    // already at the face, no visible teleport.
+                    if (!showsCursor) {
+                        resetDwellState()
+                        return@gaze
+                    }
+
+                    // Freeze visual gaze dot while PinchPhase.START is pinning a click target.
                     if (gazeReacquireFrames > 0) {
                         gazeReacquireFrames--
-                    } else if (currentPreferences.cursorEnabled) {
-                        // Fix A2 preserved: gaze coordinates are already screen-space, so the
-                        // overlay maps them directly (never through the hand dead-zone mapping).
+                    } else if (currentPreferences.cursorEnabled && !isCursorFrozen) {
+                        pendingGazeTimestampMs = gaze.timestampMs
                         gazeTransport.publish(finalGazeX to finalGazeY)
                     }
                     // Fix A1: keep the shared cursor state truthful for this path.
                     cursorController?.updatePosition(finalGazeX, finalGazeY)
 
-                    // Fix A8: after (re)acquiring the face, saccade settling and
-                    // re-detection jumps used to count as "still" gaze — a dwell
-                    // click could fire the instant the face came back. Require a
-                    // short stable-presence grace before dwell accumulates.
                     if (faceStableSinceMs == 0L) faceStableSinceMs = sampleTimeMs
-                    // Fix (audit #11): dwell needs a VISIBLE cursor — invisible
-                    // taps out of nowhere are worse than no tap.
                     if (currentPreferences.cursorEnabled &&
                         sampleTimeMs - faceStableSinceMs >= GAZE_DWELL_STABLE_MS
                     ) {
-                        // Fix A-15: gaze feeds the same stillness/dwell machine as
-                        // the hand path (monotonic clock), with fromGaze so the
-                        // eventual tap maps directly to pixels (Fix A2).
-                        // Phase 5: dwell only from an actionable gaze sample.
                         if (gazeActionable) {
                             handleCursorStillness(finalGazeX, finalGazeY, sampleTimeMs, isGaze = true)
                         } else {
-                            // Cancel pending dwell progress when gaze is non-actionable (e.g. monocular or binocular disagreement)
                             resetDwellState()
                         }
                     }
-                    com.aircontrol.runtime.PerfTelemetry.recordCursorDispatched(
-                        gaze.timestampMs,
-                        SystemClock.elapsedRealtime(),
-                    )
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -1655,9 +1767,20 @@ class GestureControlAccessibilityService : AccessibilityService() {
         // Dispatch action. Path construction/geometry is done on Default; the
         // actual service.dispatchGesture() call runs on Main inside the dispatcher.
         val dispatcher = actionDispatcher ?: return
-        // Fix A3: gaze-originated pinches map straight to screen pixels using the
-        // modality latched at PinchPhase.START so mid-pinch toggles stay consistent.
-        val dispatchedWithGaze = pinchLatchedEyeMode && event is GestureEvent.Pinch
+        // Fix A3 + C9: gaze-originated events map straight to screen pixels.
+        // Pinch uses the modality latched at PinchPhase.START; other events read
+        // cursorController's gaze coordinates whenever eye mode is active.
+        val dispatchedWithGaze = when (event) {
+            is GestureEvent.Pinch -> pinchLatchedEyeMode
+            is GestureEvent.Swipe,
+            is GestureEvent.PoseTriggered,
+            is GestureEvent.CustomGestureTriggered,
+            is GestureEvent.PalmHome ->
+                currentPreferences.eyeTrackingEnabled &&
+                    (currentPreferences.cursorEnabled || currentPreferences.blinkClickEnabled) &&
+                    gazeTracking.value
+            else -> false
+        }
         if (event is GestureEvent.Pinch && event.phase == com.aircontrol.gesture.model.PinchPhase.END) {
             pinchLatchedEyeMode = false
         }
@@ -1921,11 +2044,35 @@ class GestureControlAccessibilityService : AccessibilityService() {
             ),
             snapshotProvider = { x, y ->
                 // Runs on Dispatchers.Default (binder calls are safe off-main).
-                CursorHitTester.hitTest(windows ?: emptyList(), x, y, packageName)
+                val windowList = windows ?: emptyList()
+                cachedImeRect = findImeBounds(windowList)
+                val snapshot = CursorHitTester.hitTest(windowList, x, y, packageName)
+                cachedHoverTargetBounds = if (snapshot != null && snapshot.isEnabled &&
+                    (snapshot.isClickable || snapshot.hasClickAction || snapshot.isEditable) &&
+                    snapshot.hasValidBounds
+                ) {
+                    android.graphics.Rect(
+                        snapshot.boundsLeft,
+                        snapshot.boundsTop,
+                        snapshot.boundsRight,
+                        snapshot.boundsBottom,
+                    )
+                } else {
+                    null
+                }
+                val stamp = buildContentStampFromWindows(windowList, x, y, snapshot)
+                if (stamp != null) {
+                    cachedContentStamp = stamp
+                    cachedStampX = x
+                    cachedStampY = y
+                }
+                snapshot
             },
             onIcon = { icon: CursorIcon ->
                 cursorOverlay?.setCursorIcon(icon)
             },
+            clockMs = { SystemClock.elapsedRealtime() },
+            arrowHysteresisMs = 100L,
         )
         cursorOverlay?.onPositionApplied = { x, y ->
             hoverMonitor?.onCursorPosition(x, y, android.os.SystemClock.elapsedRealtime())
@@ -1936,6 +2083,9 @@ class GestureControlAccessibilityService : AccessibilityService() {
         cursorOverlay?.onPositionApplied = null
         hoverMonitor?.cancel()
         hoverMonitor = null
+        cachedImeRect = null
+        cachedHoverTargetBounds = null
+        cachedContentStamp = null
     }
 
     /**
@@ -1958,28 +2108,29 @@ class GestureControlAccessibilityService : AccessibilityService() {
             leadMs = profile.leadMs,
             deadZoneNormalized = profile.deadZoneNormalized,
         )
-        // Gaze is far noisier than a hand landmark, so it keeps its own heavy smoothing and a
-        // fixation lock. It must never inherit the hand profile (high beta + lead made the
-        // gaze dot shake and overshoot). The slider only nudges the gaze cutoff a little.
+        // Eye mode uses its own profile-tuned One Euro parameters with faster derivative breakout.
         gazeCursorSmoother.updateParams(
-            minCutoff = (GAZE_SMOOTHER_MIN_CUTOFF * sliderFactor).coerceIn(0.2f, 1.2f),
-            beta = GAZE_SMOOTHER_BETA,
-            leadMs = 0f,
-            deadZoneNormalized = GAZE_FIXATION_DEAD_ZONE,
+            minCutoff = (profile.gazeMinCutoff * sliderFactor).coerceIn(0.45f, 2.8f),
+            beta = profile.gazeBeta,
+            leadMs = profile.gazeLeadMs,
+            deadZoneNormalized = profile.gazeDeadZoneNormalized,
+            dCutoff = GAZE_SMOOTHER_D_CUTOFF,
         )
     }
 
     /**
-     * Requests one UI-frame application of the latest gaze target. Called from the tracker's
-     * coroutine, so it only posts to the main handler and never waits for it (Rule 14).
+     * Requests one VSYNC-aligned application of the latest gaze target via Choreographer.
+     * Called from the tracker coroutine, so it only schedules on main and never blocks.
      */
     private fun scheduleGazeFrame() {
-        mainHandler.post {
-            applyLatestGazeTarget()
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            scheduleGazeChoreographerRunnable.run()
+        } else {
+            mainHandler.post(scheduleGazeChoreographerRunnable)
         }
     }
 
-    /** Runs on the UI thread, once per frame at most. */
+    /** Runs on the UI thread, once per VSYNC frame at most. */
     private fun applyLatestGazeTarget() {
         if (!currentPreferences.cursorEnabled) {
             gazeTransport.reset()
@@ -1987,6 +2138,10 @@ class GestureControlAccessibilityService : AccessibilityService() {
         }
         val target = gazeTransport.consume() ?: return
         feedSmoothTarget(gazeSmootherState, target.first, target.second, directMapping = true)
+        val ts = pendingGazeTimestampMs
+        if (ts > 0L) {
+            com.aircontrol.runtime.PerfTelemetry.recordCursorDispatched(ts, SystemClock.elapsedRealtime())
+        }
     }
 
     /**
@@ -2019,11 +2174,8 @@ class GestureControlAccessibilityService : AccessibilityService() {
     private val gazeSmootherState = SmoothOverlayState()
 
     /**
-     * Zero-Latency Direct Dispatch:
-     * Previously, this method ran a second 16ms `postDelayed` exponential smoothing loop ON TOP OF
-     * `OneEuroFilter` AND `CursorOverlay`'s Choreographer VSYNC loop — creating triple-cascaded
-     * filtering (~45–60ms of artificial lag). Now we push the predictive OneEuro target directly
-     * to [CursorOverlay.updatePosition], which is locked to the display's hardware VSYNC.
+     * Zero-Latency Direct Dispatch: pushes the target straight to [CursorOverlay.updatePosition],
+     * which initializes translation BEFORE calling show() so the cursor never flashes at (0, 0).
      */
     private fun feedSmoothTarget(state: SmoothOverlayState, x: Float, y: Float, directMapping: Boolean) {
         state.targetX = x
@@ -2032,16 +2184,24 @@ class GestureControlAccessibilityService : AccessibilityService() {
         state.shownY = y
         val overlay = cursorOverlay ?: return
         if (!currentPreferences.cursorEnabled) return
-        overlay.show()
         overlay.updatePosition(x, y, screenWidth, screenHeight, directMapping)
     }
 
     /**
      * Drops a queued gaze move when the cursor must stop moving (tracking lost, pause, overlay
-     * hidden, pipeline stopped). The already-scheduled frame callback then finds nothing to apply.
+     * hidden, pipeline stopped). Removes any pending Choreographer callback as well.
      */
     private fun cancelPendingGazeMove() {
         gazeTransport.reset()
+        gazeFrameScheduled = false
+        mainHandler.removeCallbacks(scheduleGazeChoreographerRunnable)
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            runCatching { android.view.Choreographer.getInstance().removeFrameCallback(gazeFrameCallback) }
+        } else {
+            mainHandler.post {
+                runCatching { android.view.Choreographer.getInstance().removeFrameCallback(gazeFrameCallback) }
+            }
+        }
         gazeSmootherState.shownX = Float.NaN
         gazeSmootherState.shownY = Float.NaN
     }
@@ -2065,15 +2225,6 @@ class GestureControlAccessibilityService : AccessibilityService() {
 
     /**
      * Raw camera gaze ([GazePointSpace.CAMERA_RAW]) → screen-normalized.
-     *
-     * The gain is not a "sensitivity multiplier" in the arbitrary sense: the raw
-     * signal spans the eye's full physical travel (±1 = iris at the corner, see
-     * [RawIrisGaze]), and nobody holds their eyes at the socket limit to point at
-     * the corner of a screen. A comfortable usable range is roughly half of that,
-     * so ~2x compression maps *comfortable* extreme gaze to the screen edge. The
-     * slider only decides where inside 1.2x..2.5x that compression sits; it is
-     * applied here and nowhere else, and never to a value that already crossed a
-     * calibration (see [GazePoint.space]).
      */
     private fun mapGazeToDisplay(gx: Float, gy: Float): Pair<Float, Float> {
         if (gazeCalibration.isCalibrated) return gazeCalibration.map(gx, gy)
@@ -2085,158 +2236,212 @@ class GestureControlAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Dynamic Auto-Re-anchoring:
-     * When user fixates steadily or taps/dwells on a target, slightly adapts calibration drift offset
-     * to eliminate posture shifts (e.g. leaning back on sofa or resting in bed).
+     * Smooth C1-continuous outer-edge expansion: leaves the central 30% completely
+     * linear while gently boosting reach near the edges/corners.
+     */
+    private fun expandAxisSmooth(v: Float, boost: Float, deadRadius: Float = 0.15f): Float {
+        val d = v - 0.5f
+        val span = (0.5f - deadRadius).coerceAtLeast(0.1f)
+        val t = ((kotlin.math.abs(d) - deadRadius) / span).coerceIn(0f, 1f)
+        return (0.5f + d * (1f + boost * t * t)).coerceIn(0f, 1f)
+    }
+
+    /**
+     * Personalized models are trained on inner [0.1..0.9] targets; a gentle outer
+     * ramp makes true screen corners reachable without head strain.
+     */
+    private fun expandPersonalizedCorners(x: Float, y: Float): Pair<Float, Float> =
+        expandAxisSmooth(x, boost = 0.08f) to expandAxisSmooth(y, boost = 0.08f)
+
+    /**
+     * Subtle magnetic pull toward compact enabled clickable targets cached by
+     * [CursorHoverMonitor] (zero extra Binder IPC). Only engages within 18dp of the
+     * target bounds and never locks the user in place.
+     */
+    private fun applyTargetGravity(normX: Float, normY: Float): Pair<Float, Float> {
+        val rect = cachedHoverTargetBounds ?: return normX to normY
+        if (screenWidth <= 0 || screenHeight <= 0) return normX to normY
+        val density = resources.displayMetrics.density
+        val maxW = 220f * density
+        val maxH = 120f * density
+        if (rect.width() > maxW || rect.height() > maxH) return normX to normY
+        val px = normX * screenWidth
+        val py = normY * screenHeight
+        val pad = 18f * density
+        if (px < rect.left - pad || px > rect.right + pad || py < rect.top - pad || py > rect.bottom + pad) {
+            return normX to normY
+        }
+        val cx = rect.exactCenterX()
+        val cy = rect.exactCenterY()
+        val dx = cx - px
+        val dy = cy - py
+        val maxPullDist = kotlin.math.max(rect.width(), rect.height()) * 0.5f + pad
+        if (maxPullDist <= 1f) return normX to normY
+        val dist = kotlin.math.hypot(dx, dy)
+        val weight = (1f - (dist / maxPullDist)).coerceIn(0f, 1f)
+        val pull = TARGET_GRAVITY_STRENGTH * weight
+        val outX = ((px + dx * pull) / screenWidth).coerceIn(0f, 1f)
+        val outY = ((py + dy * pull) / screenHeight).coerceIn(0f, 1f)
+        return outX to outY
+    }
+
+    private fun maybeNudgeDriftTowardHoverTarget(tapNormX: Float, tapNormY: Float) {
+        val rect = cachedHoverTargetBounds ?: return
+        if (screenWidth <= 0 || screenHeight <= 0) return
+        val density = resources.displayMetrics.density
+        if (rect.width() > 160f * density || rect.height() > 96f * density) return
+        val px = tapNormX * screenWidth
+        val py = tapNormY * screenHeight
+        if (!rect.contains(px.toInt(), py.toInt())) return
+        val cx = (rect.exactCenterX() / screenWidth).coerceIn(0f, 1f)
+        val cy = (rect.exactCenterY() / screenHeight).coerceIn(0f, 1f)
+        adjustGazeDrift(cx, cy, tapNormX, tapNormY)
+    }
+
+    /**
+     * Dynamic Auto-Re-anchoring: gently adapts posture drift offset on confirmed taps.
      */
     private fun adjustGazeDrift(targetX: Float, targetY: Float, currentX: Float, currentY: Float) {
         if (!targetX.isFinite() || !targetY.isFinite() || !currentX.isFinite() || !currentY.isFinite()) return
         val now = SystemClock.elapsedRealtime()
         if (now - lastAnchorAdjustMs < 600L) return
         lastAnchorAdjustMs = now
-        val deltaX = (targetX - currentX).coerceIn(-0.05f, 0.05f)
-        val deltaY = (targetY - currentY).coerceIn(-0.05f, 0.05f)
-        gazeDriftOffsetX = (gazeDriftOffsetX * 0.88f + deltaX * 0.12f).coerceIn(-0.08f, 0.08f)
-        gazeDriftOffsetY = (gazeDriftOffsetY * 0.88f + deltaY * 0.12f).coerceIn(-0.08f, 0.08f)
+        val deltaX = (targetX - currentX).coerceIn(-0.04f, 0.04f)
+        val deltaY = (targetY - currentY).coerceIn(-0.04f, 0.04f)
+        gazeDriftOffsetX = (gazeDriftOffsetX * 0.90f + deltaX * 0.10f).coerceIn(-0.06f, 0.06f)
+        gazeDriftOffsetY = (gazeDriftOffsetY * 0.90f + deltaY * 0.10f).coerceIn(-0.06f, 0.06f)
     }
 
     /**
-     * Vertical parallax compensation + Magnetic Edge & Corner Gravity:
-     * 1. Parallax: Expands lower half coordinates to compensate for top-bezel camera geometry.
-     * 2. Magnetic Edge & Corner Gravity: Reaching screen boundaries (Back button top-left,
-     *    action buttons top-right, navigation bar/dock bottom) requires extreme iris rotation.
-     *    Magnetic gravity gently pulls boundary gaze into full reach smoothly,
-     *    eliminating ocular strain while preserving 100% linear precision across the center.
-     * 3. Continuous posture drift compensation.
+     * C1-continuous parallax compensation + soft edge reach assist for uncalibrated ratios.
+     * Skipped automatically whenever affine or personalized calibration is active.
      */
     private fun applyGazeParallaxCorrection(x: Float, y: Float): Pair<Float, Float> {
-        // Ergonomic horizontal expansion: allows eyes to reach left and right edges
-        // without straining ocular muscles or having to rotate the head.
-        val expandedX = if (x > 0.5f) {
-            val t = ((x - 0.5f) / 0.5f).coerceIn(0f, 1f)
-            0.5f + (x - 0.5f) * (1.0f + 0.12f * t)
-        } else {
-            val t = ((0.5f - x) / 0.5f).coerceIn(0f, 1f)
-            0.5f - (0.5f - x) * (1.0f + 0.12f * t)
+        val expandedX = expandAxisSmooth(x, boost = 0.12f, deadRadius = 0f)
+
+        val correctedY = when {
+            y > 0.45f -> {
+                val t = ((y - 0.45f) / 0.55f).coerceIn(0f, 1f)
+                0.45f + (y - 0.45f) * (1.0f + 0.28f * t * t)
+            }
+            y < 0.20f -> {
+                val t = ((0.20f - y) / 0.20f).coerceIn(0f, 1f)
+                0.20f - (0.20f - y) * (1.0f + 0.12f * t * t)
+            }
+            else -> y
         }.coerceIn(0f, 1f)
 
-        val correctedY = if (y > 0.45f) {
-            val t = ((y - 0.45f) / 0.55f).coerceIn(0f, 1f)
-            0.45f + (y - 0.45f) * (1.0f + 0.35f * t)
-        } else if (y < 0.15f) {
-            val t = ((0.15f - y) / 0.15f).coerceIn(0f, 1f)
-            y * (0.92f - 0.08f * t)
-        } else {
-            y
-        }.coerceIn(0f, 1f)
-
-        // Subtle edge reach assist (3.5% margin instead of 9% sticky trap)
-        // allows effortless escape when looking back towards the screen center.
-        val edgeSnapMarginX = 0.035f
-        val edgeSnapMarginY = 0.035f
-
-        val magX = if (expandedX < edgeSnapMarginX) {
-            val ratio = (expandedX / edgeSnapMarginX).coerceIn(0f, 1f)
-            expandedX * (ratio * 0.94f + 0.06f)
-        } else if (expandedX > 1f - edgeSnapMarginX) {
-            val fromEdge = (1f - expandedX).coerceAtLeast(0f)
-            val ratio = (fromEdge / edgeSnapMarginX).coerceIn(0f, 1f)
-            1f - fromEdge * (ratio * 0.94f + 0.06f)
-        } else {
-            expandedX
-        }
-
-        val magY = if (correctedY < edgeSnapMarginY) {
-            val ratio = (correctedY / edgeSnapMarginY).coerceIn(0f, 1f)
-            correctedY * (ratio * 0.94f + 0.06f)
-        } else if (correctedY > 1f - edgeSnapMarginY) {
-            val fromEdge = (1f - correctedY).coerceAtLeast(0f)
-            val ratio = (fromEdge / edgeSnapMarginY).coerceIn(0f, 1f)
-            1f - fromEdge * (ratio * 0.94f + 0.06f)
-        } else {
-            correctedY
-        }
+        // Gentle edge assist (3% margin, 0.35 min slope) helps reach edges without sticking.
+        val edgeMargin = 0.03f
+        val magX = softEdgeAssist(expandedX, edgeMargin)
+        val magY = softEdgeAssist(correctedY, edgeMargin)
 
         val driftedX = (magX + gazeDriftOffsetX).coerceIn(0f, 1f)
         val driftedY = (magY + gazeDriftOffsetY).coerceIn(0f, 1f)
         return driftedX to driftedY
     }
 
+    private fun softEdgeAssist(value: Float, margin: Float): Float = when {
+        value < margin -> {
+            val ratio = (value / margin).coerceIn(0f, 1f)
+            value * (ratio * 0.65f + 0.35f)
+        }
+        value > 1f - margin -> {
+            val fromEdge = (1f - value).coerceAtLeast(0f)
+            val ratio = (fromEdge / margin).coerceIn(0f, 1f)
+            1f - fromEdge * (ratio * 0.65f + 0.35f)
+        }
+        else -> value
+    }
+
     private fun postDwellProgress(progress: Float) {
         val clamped = progress.coerceIn(0f, 1f)
         if (clamped == 0f && lastSentDwellProgress == 0f) return
         lastSentDwellProgress = clamped
-        serviceScope.launch(Dispatchers.Main) { cursorOverlay?.setDwellProgress(clamped) }
+        pendingDwellProgress = clamped
+        mainHandler.removeCallbacks(dwellProgressRunnable)
+        mainHandler.post(dwellProgressRunnable)
     }
 
     /**
      * Fix #59: resetDwellState must set dwellFired to FALSE so future dwells can
-     * fire; the previous code set it to TRUE which blocked dwell indefinitely
-     * after a blink/move.
+     * fire; also resets anchor/spike state and sets a short cooldown before gaze
+     * dwell may auto-rearm.
      */
     private fun resetDwellState() {
         synchronized(dwellStateLock) {
             dwellFired = false
+            dwellRearmRequired = false
             dwellMidHapticFired = false
             stationarySinceMs = 0L
             dwellMovingTravel = 0f
             fixationDwellAllowed = false
             dwellContentStamp = null
+            dwellAnchorX = Float.NaN
+            dwellAnchorY = Float.NaN
+            gazeDwellSpikeFrames = 0
+            dwellResetCooldownUntilMs = SystemClock.elapsedRealtime() + DWELL_RESET_COOLDOWN_MS
         }
         postDwellProgress(0f)
     }
 
     /**
-     * Fix #40: use the passed timestampMs (monotonic elapsedRealtime from the
-     * camera pipeline) rather than System.currentTimeMillis().
-     *
-     * Fix A2: [isGaze] selects the pixel mapping for the dwell tap — gaze
-     * coordinates map straight to pixels, hand coordinates keep the hand
-     * dead-zone mapping.
+     * Anchor-based dwell/stillness tracker with dp-scaled circular radius, 2-frame
+     * gaze spike grace, cached IME checks (zero per-frame Binder IPC), and clean
+     * auto-rearm after cancellations.
      */
     private fun handleCursorStillness(x: Float, y: Float, timestampMs: Long, isGaze: Boolean = false) {
         if (!x.isFinite() || !y.isFinite() || screenWidth <= 0 || screenHeight <= 0) return
+        val density = resources.displayMetrics.density
         val dist: Float
-        val distPx: Float
+        val anchorDistPx: Float
         val effectiveThresholdPx: Float
         val becameMoving: Boolean
         val shouldResetHover: Boolean
         synchronized(dwellStateLock) {
-            val dx = x - lastCursorX
-            val dy = y - lastCursorY
-            dist = kotlin.math.sqrt(dx * dx + dy * dy)
+            val prevX = lastCursorX
+            val prevY = lastCursorY
+            dist = kotlin.math.hypot(x - prevX, y - prevY)
             lastCursorX = x
             lastCursorY = y
 
-            // Fix (verified E6): compare in screen pixels against a circular radius.
-            distPx = kotlin.math.hypot(dx * screenWidth, dy * screenHeight)
+            if (dwellAnchorX.isNaN() || dwellAnchorY.isNaN()) {
+                dwellAnchorX = x
+                dwellAnchorY = y
+            }
+            anchorDistPx = kotlin.math.hypot((x - dwellAnchorX) * screenWidth, (y - dwellAnchorY) * screenHeight)
             effectiveThresholdPx = if (isGaze) {
                 val isUnderway = stationarySinceMs > 0L && (timestampMs - stationarySinceMs) > 150L
-                val norm = if (isUnderway) 0.026f else 0.016f
-                norm * screenHeight
+                val radiusDp = if (isUnderway) 26f else 22f
+                radiusDp * density
             } else {
                 STATIONARY_THRESHOLD * ((screenHeight + screenWidth) / 2f)
             }
 
-            if (distPx > effectiveThresholdPx) {
-                if (isGaze && stationarySinceMs > 0L && distPx < 0.022f * screenHeight) {
-                    stationarySinceMs = (stationarySinceMs + 70L).coerceAtMost(timestampMs)
+            if (anchorDistPx > effectiveThresholdPx) {
+                if (isGaze && stationarySinceMs > 0L && gazeDwellSpikeFrames < GAZE_DWELL_SPIKE_GRACE_FRAMES) {
+                    // Allow up to 2 transient jitter frames without wiping dwell progress.
+                    gazeDwellSpikeFrames++
                     return
                 }
+                gazeDwellSpikeFrames = 0
                 shouldResetHover = hoverActive
                 if (hoverActive) hoverActive = false
+                dwellAnchorX = x
+                dwellAnchorY = y
                 stationarySinceMs = timestampMs
                 dwellMidHapticFired = false
                 dwellMovingTravel += dist
-                if (dwellFired) {
-                    val fireDx = x - dwellFireX
-                    val fireDy = y - dwellFireY
-                    if (kotlin.math.sqrt(fireDx * fireDx + fireDy * fireDy) >= DWELL_REARM_RADIUS) {
+                if (dwellFired || dwellRearmRequired) {
+                    val fireDist = kotlin.math.hypot(x - dwellFireX, y - dwellFireY)
+                    if (fireDist >= DWELL_REARM_RADIUS) {
                         dwellFired = false
+                        dwellRearmRequired = false
                     }
                 }
                 becameMoving = true
             } else {
+                gazeDwellSpikeFrames = 0
                 shouldResetHover = false
                 becameMoving = false
             }
@@ -2244,7 +2449,7 @@ class GestureControlAccessibilityService : AccessibilityService() {
 
         if (becameMoving) {
             if (shouldResetHover) {
-                serviceScope.launch(Dispatchers.Main) { cursorOverlay?.resetHover() }
+                mainHandler.post { cursorOverlay?.resetHover() }
             }
             postDwellProgress(0f)
             return
@@ -2255,15 +2460,26 @@ class GestureControlAccessibilityService : AccessibilityService() {
             needsContentStamp = stationarySinceMs == 0L
             if (needsContentStamp) {
                 stationarySinceMs = timestampMs
+                dwellAnchorX = x
+                dwellAnchorY = y
                 dwellMidHapticFired = false
             }
+            val nowMs = SystemClock.elapsedRealtime()
             if (dwellMovingTravel > 0f) {
-                fixationDwellAllowed = !isGaze || dwellMovingTravel >= GAZE_DELIBERATE_SACCADE_MIN
+                val movedEnough = !isGaze || dwellMovingTravel >= GAZE_DELIBERATE_SACCADE_MIN
+                if (movedEnough) {
+                    fixationDwellAllowed = true
+                }
                 dwellMovingTravel = 0f
+            } else if (!fixationDwellAllowed && !dwellRearmRequired && nowMs >= dwellResetCooldownUntilMs) {
+                // Auto-rearm cleanly after cancel/blink/IME resets once cooldown has elapsed.
+                fixationDwellAllowed = true
             }
         }
+        val pxNow = if (isGaze) (x * screenWidth) else ActionDispatcher.normalizeToScreenX(x, screenWidth)
+        val pyNow = if (isGaze) (y * screenHeight) else ActionDispatcher.normalizeToScreenY(y, screenHeight, screenWidth)
         if (needsContentStamp && currentPreferences.dwellEnabled) {
-            val stamp = contentStampAt(x, y, isGaze)
+            val stamp = cachedStampNear(pxNow, pyNow) ?: contentStampAt(x, y, isGaze)
             synchronized(dwellStateLock) {
                 dwellContentStamp = stamp
             }
@@ -2271,24 +2487,14 @@ class GestureControlAccessibilityService : AccessibilityService() {
 
         val stillMs = synchronized(dwellStateLock) { timestampMs - stationarySinceMs }
 
-        // Check if cursor is hovering over the on-screen soft keyboard (IME window).
-        val nowCheckMs = SystemClock.elapsedRealtime()
-        if (nowCheckMs - lastKeyboardWindowCheckMs >= 100L) {
-            lastKeyboardWindowCheckMs = nowCheckMs
-            val kbdPx = if (isGaze) (x * screenWidth)
-            else ActionDispatcher.normalizeToScreenX(x, screenWidth)
-            val kbdPy = if (isGaze) (y * screenHeight)
-            else ActionDispatcher.normalizeToScreenY(y, screenHeight, screenWidth)
-            keyboardWindowOverCursor = isCursorOverKeyboardPixels(kbdPx, kbdPy)
-        }
-        if (keyboardWindowOverCursor) {
+        if (isCursorOverCachedKeyboardPixels(pxNow, pyNow)) {
             val resetHoverNow = synchronized(dwellStateLock) {
                 val wasHover = hoverActive
                 hoverActive = false
                 wasHover
             }
             if (resetHoverNow) {
-                serviceScope.launch(Dispatchers.Main) { cursorOverlay?.resetHover() }
+                mainHandler.post { cursorOverlay?.resetHover() }
             }
             resetDwellState()
             postDwellProgress(0f)
@@ -2306,7 +2512,7 @@ class GestureControlAccessibilityService : AccessibilityService() {
             val currentStamp = contentStampAt(x, y, isGaze)
             if (currentStamp != null && initialStamp != null && currentStamp != initialStamp) {
                 Timber.d("Dwell cancelled: content changed under the cursor")
-                recordBlockReason(BlockReason.PROTECTED_SCREEN_BLOCKED)
+                recordBlockReason(BlockReason.DWELL_CONTENT_CHANGED)
                 resetDwellState()
                 return
             }
@@ -2321,7 +2527,7 @@ class GestureControlAccessibilityService : AccessibilityService() {
             }
         }
         if (shouldNotifyHover) {
-            serviceScope.launch(Dispatchers.Main) { cursorOverlay?.notifyHover() }
+            mainHandler.post { cursorOverlay?.notifyHover() }
         }
 
         val fireNow: Boolean
@@ -2332,6 +2538,7 @@ class GestureControlAccessibilityService : AccessibilityService() {
                 fixationDwellAllowed && stillMs >= currentPreferences.dwellDurationMs
             ) {
                 dwellFired = true
+                dwellRearmRequired = true
                 dwellFireX = x
                 dwellFireY = y
                 dwellMidHapticFired = false
@@ -2366,48 +2573,45 @@ class GestureControlAccessibilityService : AccessibilityService() {
         }
     }
 
-    /**
-     * Checks whether the cursor PIXEL coordinates fall inside an active Input
-     * Method (soft keyboard) window. Dwell and blink clicks are suspended over
-     * keyboards to prevent accidental typing.
-     */
-    private fun isCursorOverKeyboardPixels(pxIn: Float, pyIn: Float): Boolean {
-        if (!pxIn.isFinite() || !pyIn.isFinite() || screenWidth <= 0 || screenHeight <= 0) return false
-        val px = pxIn.toInt()
-        val py = pyIn.toInt()
+    /** Zero-IPC check against the IME bounds cached by [CursorHoverMonitor] off-main. */
+    private fun isCursorOverCachedKeyboardPixels(pxIn: Float, pyIn: Float): Boolean {
+        if (!pxIn.isFinite() || !pyIn.isFinite()) return false
+        val imeRect = cachedImeRect ?: return false
+        return imeRect.contains(pxIn.toInt(), pyIn.toInt())
+    }
+
+    private fun findImeBounds(windowList: List<android.view.accessibility.AccessibilityWindowInfo?>): android.graphics.Rect? {
         return try {
-            val windowList = windows ?: return false
             val rect = android.graphics.Rect()
             for (i in 0 until windowList.size) {
                 val window = windowList[i] ?: continue
                 if (window.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
                     window.getBoundsInScreen(rect)
-                    if (rect.contains(px, py)) {
-                        return true
-                    }
+                    if (!rect.isEmpty) return rect
                 }
             }
-            false
+            null
         } catch (_: Exception) {
-            false
+            null
         }
     }
 
-    /**
-     * Fix (verified E5): a cheap fingerprint of what is under the cursor — the
-     * containing non-overlay window's package/type/bounds plus the deepest node's
-     * class and action flags. Reads accessibility windows at most twice per dwell
-     * (start + fire), so binder cost is negligible while a content swap under
-     * a stationary gaze becomes detectable.
-     */
-    private fun contentStampAt(normX: Float, normY: Float, isGaze: Boolean): String? {
-        if (!normX.isFinite() || !normY.isFinite() || screenWidth <= 0 || screenHeight <= 0) return null
-        val px = if (isGaze) (normX * screenWidth)
-        else ActionDispatcher.normalizeToScreenX(normX, screenWidth)
-        val py = if (isGaze) (normY * screenHeight)
-        else ActionDispatcher.normalizeToScreenY(normY, screenHeight, screenWidth)
+    private fun cachedStampNear(px: Float, py: Float): String? {
+        val stamp = cachedContentStamp ?: return null
+        val sx = cachedStampX
+        val sy = cachedStampY
+        if (sx.isNaN() || sy.isNaN()) return null
+        val radius = 24f * resources.displayMetrics.density
+        return if (kotlin.math.hypot(px - sx, py - sy) <= radius) stamp else null
+    }
+
+    private fun buildContentStampFromWindows(
+        list: List<android.view.accessibility.AccessibilityWindowInfo?>,
+        px: Float,
+        py: Float,
+        node: com.aircontrol.accessibility.cursor.CursorNodeSnapshot?,
+    ): String? {
         return try {
-            val list = windows ?: return null
             val rect = android.graphics.Rect()
             var windowPart = ""
             for (w in list) {
@@ -2430,8 +2634,22 @@ class GestureControlAccessibilityService : AccessibilityService() {
                 }
             }
             if (windowPart.isEmpty()) return null
-            val node = CursorHitTester.hitTest(list, px, py, packageName)
             "$windowPart#${node?.className}#${node?.isClickable}#${node?.hasClickAction}#${node?.isEditable}"
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun contentStampAt(normX: Float, normY: Float, isGaze: Boolean): String? {
+        if (!normX.isFinite() || !normY.isFinite() || screenWidth <= 0 || screenHeight <= 0) return null
+        val px = if (isGaze) (normX * screenWidth)
+        else ActionDispatcher.normalizeToScreenX(normX, screenWidth)
+        val py = if (isGaze) (normY * screenHeight)
+        else ActionDispatcher.normalizeToScreenY(normY, screenHeight, screenWidth)
+        return try {
+            val list = windows ?: return null
+            val node = CursorHitTester.hitTest(list, px, py, packageName)
+            buildContentStampFromWindows(list, px, py, node)
         } catch (_: Exception) {
             null
         }
@@ -2479,14 +2697,9 @@ class GestureControlAccessibilityService : AccessibilityService() {
     }
 
     companion object {
-        // Real runtime connection state. OEM settings can report a service as enabled
-        // even after its process failed to bind; onboarding observes this signal too.
         private val _isConnected = MutableStateFlow(false)
         val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
 
-        // Fix (audit #23): "Enabled" vs "Ready". The Home screen can now show
-        // whether the gaze pipeline is actually seeing a face right now,
-        // instead of the user guessing from a still cursor.
         private val _gazeTracking = MutableStateFlow(false)
         val gazeTracking: StateFlow<Boolean> = _gazeTracking.asStateFlow()
 
@@ -2498,26 +2711,19 @@ class GestureControlAccessibilityService : AccessibilityService() {
             _isConnected.value = connected
         }
 
-        // Reduced freeze for discrete gestures (fix #30: 300ms → 80ms).
         private const val CURSOR_FREEZE_MS_GESTURE = 80L
-        // Anchors cursor rock-solid throughout full pinch click without drift or jitter
         private const val CURSOR_FREEZE_MS_PINCH = 350L
 
-        // Fast, lag-free cursor tracking with crisp jitter damping (matches BALANCED profile)
         private const val DEFAULT_CURSOR_SMOOTHER_MIN_CUTOFF = 1.3f
         private const val DEFAULT_CURSOR_SMOOTHER_BETA = 4.5f
 
-        // Smoothing slider range (minCutoff in Hz). Higher cutoff = less lag.
         private const val MIN_SMOOTHING_CUTOFF = 0.5f
         private const val MAX_SMOOTHING_CUTOFF = 4.0f
 
-        // Camera watchdog / retry policy (Fix A-1, A-2).
         private const val CAMERA_WATCHDOG_MS = 5_000L
         private const val CAMERA_RETRY_BASE_MS = 2_000L
         private const val CAMERA_MAX_RETRIES = 6
 
-        // Perf audit P11: a steady watchdog decision is logged at most this
-        // often — logging must never itself become a performance problem.
         private const val WATCHDOG_LOG_REPEAT_MS = 60_000L
 
         private const val INJECTION_RETRY_MS = 1_500L
@@ -2527,39 +2733,20 @@ class GestureControlAccessibilityService : AccessibilityService() {
         private const val STATIONARY_THRESHOLD = 0.008f
         private const val HOVER_AFTER_MS = 150L
 
-        // Fix E1: gaze One Euro constants — velocity-adaptive with zero lag during saccades
-        // and rock-solid jitter suppression when resting on a UI element.
-        private const val GAZE_SMOOTHER_MIN_CUTOFF = 0.5f
-        private const val GAZE_SMOOTHER_BETA = 1.5f
-        // Fixation lock radius (normalized). The dot stays still while the eyes rest on a target
-        // and unlocks once gaze moves ~2x this distance.
-        private const val GAZE_FIXATION_DEAD_ZONE = 0.008f
+        private const val GAZE_SMOOTHER_D_CUTOFF = 2.0f
+        private const val TARGET_GRAVITY_STRENGTH = 0.35f
 
-        // Fix A6: consecutive missed gaze frames tolerated before the dot hides.
         private const val GAZE_HIDE_MISS_FRAMES = 4
-
-        // Fix (audit #5/#6): re-acquisition priming + blink-intent stillness window.
         private const val GAZE_REACQUIRE_PRIME_FRAMES = 2
-        // Fix (verified E1): 140 ms forced a deliberate, slightly unnatural
-        // pre-blink pause or the click was silently dropped. 90 ms still
-        // rejects mid-saccade blinks (saccades last ~30-80 ms) while natural
-        // look-then-blink timing passes; rejected blinks now also surface a
-        // block reason (E2) instead of vanishing.
         private const val BLINK_INTENT_STILLNESS_MS = 90L
         private const val GAZE_MOVE_EPSILON = 0.008f
-        private const val SACCADE_BREAKOUT_RADIUS = 0.045f
         private const val PRE_BLINK_LOOKBACK_MS = 130L
+        private const val MAX_HISTORY_AGE_MS = 250L
 
-        // Fix A8: the face must be continuously visible this long before gaze
-        // dwell can accumulate (post-(re)acquisition settling grace).
         private const val GAZE_DWELL_STABLE_MS = 500L
-        // Fix A8 (full): gaze dwell requires an arrival of at least this much
-        // travel (normalized) — reading saccades (0.01–0.04) never qualify, a
-        // deliberate look at a target does (≥0.05).
         private const val GAZE_DELIBERATE_SACCADE_MIN = 0.02f
-
-        // Fix A8 (full): after a dwell click, the cursor must move this far from
-        // the click point before another dwell can fire.
+        private const val GAZE_DWELL_SPIKE_GRACE_FRAMES = 2
+        private const val DWELL_RESET_COOLDOWN_MS = 250L
         private const val DWELL_REARM_RADIUS = 0.03f
     }
 }
