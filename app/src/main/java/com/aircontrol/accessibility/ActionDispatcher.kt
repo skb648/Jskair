@@ -312,6 +312,7 @@ class ActionDispatcher @Inject constructor(
     @Volatile private var isDragging = false
     val isDragActive: Boolean get() = isDragging
     @Volatile private var wasEverDraggingThisPinch = false
+    @Volatile private var dragCancelledThisPinch = false
     @Volatile private var lastDragEndMs = 0L
     @Volatile private var dragCurrentX = 0f
     @Volatile private var dragCurrentY = 0f
@@ -399,6 +400,7 @@ class ActionDispatcher @Inject constructor(
         Timber.i("Cancelling active drag because the input service is stopping")
         resetDragState()
         wasEverDraggingThisPinch = false
+        dragCancelledThisPinch = false
     }
 
     fun resetTransientGestureState() {
@@ -409,6 +411,7 @@ class ActionDispatcher @Inject constructor(
         }
         isDragging = false
         wasEverDraggingThisPinch = false
+        dragCancelledThisPinch = false
         pinchIsDrag = false
         pinchStartTimeMs = 0L
         pinchStartX = 0f
@@ -440,8 +443,15 @@ class ActionDispatcher @Inject constructor(
         screenHeight: Int,
         fromGaze: Boolean = false,
     ): Boolean {
-        if (engineState != GestureEngineState.ARMED && engineState != GestureEngineState.EXECUTING) {
+        val isActivePinchMoveOrEnd = event is GestureEvent.Pinch &&
+            (event.phase == PinchPhase.MOVE || event.phase == PinchPhase.END)
+        val allowCooldownPinch = engineState == GestureEngineState.COOLDOWN && isActivePinchMoveOrEnd
+        if (engineState != GestureEngineState.ARMED &&
+            engineState != GestureEngineState.EXECUTING &&
+            !allowCooldownPinch
+        ) {
             if (event is GestureEvent.Pinch && event.phase == PinchPhase.START) {
+                if (!actionAllowed(GestureAction.TAP)) return false
                 pinchStartTimeMs = nowMonotonicMs()
                 pinchStartX = cursorX
                 pinchStartY = cursorY
@@ -452,17 +462,20 @@ class ActionDispatcher @Inject constructor(
                 pinchLastY = pinchStartPixelY
                 pinchIsDrag = false
                 wasEverDraggingThisPinch = false
+                dragCancelledThisPinch = false
             } else if (event is GestureEvent.Pinch && event.phase == PinchPhase.END &&
-                (isDragging || wasEverDraggingThisPinch)
+                (isDragging || wasEverDraggingThisPinch || dragCancelledThisPinch)
             ) {
                 // Always lift an active drag stroke cleanly even if hand left frame or cooled down.
                 val service = accessibilityServiceRef.get()
+                val hadService = service != null
                 if (isDragging && service != null) {
                     finishDragStroke(service, dragCurrentX, dragCurrentY, screenWidth, screenHeight)
                 }
                 wasEverDraggingThisPinch = false
+                dragCancelledThisPinch = false
                 resetDragState()
-                return true
+                return hadService
             } else if (engineState == GestureEngineState.COOLDOWN) {
                 reportBlocked(BlockReason.GESTURE_COOLDOWN)
             }
@@ -480,6 +493,7 @@ class ActionDispatcher @Inject constructor(
                     pinchStartVelocity = event.velocity
                     pinchIsDrag = false
                     wasEverDraggingThisPinch = false
+                    dragCancelledThisPinch = false
                     pinchStartPixelX = mapCursorX(cursorX, screenWidth, fromGaze)
                     pinchStartPixelY = mapCursorY(cursorY, screenHeight, fromGaze, screenWidth)
                     pinchLastX = pinchStartPixelX
@@ -487,9 +501,8 @@ class ActionDispatcher @Inject constructor(
                     return true
                 }
                 PinchPhase.MOVE -> {
-                    if (service == null) return false
-                    val customPinchHold = matchCustomGesture(Pose.PINCH)
-                    val action = customPinchHold ?: gestureMap[KEY_POSE_PINCH_HOLD] ?: GestureAction.DRAG
+                    if (service == null || dragCancelledThisPinch) return false
+                    val action = gestureMap[KEY_POSE_PINCH_HOLD] ?: GestureAction.DRAG
                     if (!actionAllowed(action)) return false
                     val targetX = mapCursorX(cursorX, screenWidth, fromGaze)
                     val targetY = mapCursorY(cursorY, screenHeight, fromGaze, screenWidth)
@@ -509,14 +522,16 @@ class ActionDispatcher @Inject constructor(
                 }
                 PinchPhase.END -> {
                     val now = nowMonotonicMs()
-                    if (isDragging || wasEverDraggingThisPinch) {
+                    if (isDragging || wasEverDraggingThisPinch || dragCancelledThisPinch) {
+                        val hadService = service != null
                         if (isDragging && service != null) {
                             // Lift cleanly in place at dragCurrentX/Y — never drag backward toward start.
                             finishDragStroke(service, dragCurrentX, dragCurrentY, screenWidth, screenHeight)
                         }
                         wasEverDraggingThisPinch = false
+                        dragCancelledThisPinch = false
                         resetDragState()
-                        return true
+                        return hadService
                     }
                     // Suppress immediate accidental re-tap right after a drag without extending the window.
                     if (lastDragEndMs > 0L && (now - lastDragEndMs) in 0L until 200L) {
@@ -671,7 +686,12 @@ class ActionDispatcher @Inject constructor(
                 reportBlocked(BlockReason.ANOTHER_MODALITY_ACTED)
                 false
             }
-            GestureAction.LONG_PRESS -> dispatchLongPress(service, targetPixelX, targetPixelY, screenWidth, screenHeight)
+            GestureAction.LONG_PRESS -> if (acquireTapOwnership(TAP_OWNER_HAND)) {
+                dispatchLongPress(service, targetPixelX, targetPixelY, screenWidth, screenHeight)
+            } else {
+                reportBlocked(BlockReason.ANOTHER_MODALITY_ACTED)
+                false
+            }
             GestureAction.DRAG -> dispatchDrag(service, targetPixelX, targetPixelY, screenWidth, screenHeight)
         }
     }
@@ -954,6 +974,9 @@ class ActionDispatcher @Inject constructor(
                     if (action != GestureAction.DRAG) {
                         reportBlocked(BlockReason.PROTECTED_SCREEN_BLOCKED)
                     } else if (expectedDragGen == null || expectedDragGen == dragStrokeGen) {
+                        if (isDragging || wasEverDraggingThisPinch) {
+                            dragCancelledThisPinch = true
+                        }
                         resetDragState()
                     }
                 }

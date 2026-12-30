@@ -62,7 +62,7 @@ private class WindowAdapter(private val window: AccessibilityWindowInfo) : Curso
             window.type == AccessibilityWindowInfo.TYPE_MAGNIFICATION_OVERLAY
 
     override val root: CursorHitNodeSource?
-        get() = window.root?.let { NodeAdapter(it) }
+        get() = runCatching { window.root?.let { NodeAdapter(it) } }.getOrNull()
 }
 
 /** Adapts a platform node to the pure walk's view (never retained; file-private). */

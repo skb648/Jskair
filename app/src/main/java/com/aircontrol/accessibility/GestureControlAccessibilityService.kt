@@ -78,6 +78,7 @@ class GestureControlAccessibilityService : AccessibilityService() {
     private var pipelineRestartJob: Job? = null
     private var injectionRetryJob: Job? = null
     @Volatile private var lastGazeActionable: Boolean = false
+    @Volatile private var lastSwipeDispatchedAtMs: Long = 0L
 
     // Perf audit P1/P11: rate-limited watchdog logging — emit when the
     // decision changes, or at most once per repeat window while it is steady.
@@ -405,17 +406,25 @@ class GestureControlAccessibilityService : AccessibilityService() {
                 // Drags already get tint/scale feedback; only discrete actions
                 // tick and ripple.
                 if (actionName == GestureAction.DRAG.name) return@dispatched
+                val isRecentSwipeScroll = actionName.startsWith("SCROLL_") &&
+                    (SystemClock.elapsedRealtime() - lastSwipeDispatchedAtMs) in 0L..1_500L
                 val isClick = actionName.contains("TAP", ignoreCase = true) ||
                     actionName.contains("PINCH", ignoreCase = true) ||
                     actionName.contains("CLICK", ignoreCase = true)
-                performDwellHaptic(isClick)
+                if (!isRecentSwipeScroll) {
+                    performDwellHaptic(isClick)
+                }
+                val localizedAction = GestureAction.entries
+                    .firstOrNull { it.name == actionName }
+                    ?.let { getString(it.displayNameRes()) }
+                    ?: actionName.replace('_', ' ')
                 serviceScope.launch(Dispatchers.Main) {
-                    cursorOverlay?.ripple()
+                    if (!isRecentSwipeScroll) cursorOverlay?.ripple()
                     if (currentPreferences.statusPillEnabled) {
-                        statusOverlay?.flashAction(actionName.replace('_', ' '))
+                        statusOverlay?.flashAction(localizedAction)
                     }
                 }
-                Timber.d("Gesture dispatched: %s — cursor ripple & haptic", actionName)
+                Timber.d("Gesture dispatched: %s — feedback updated", actionName)
             }
             // Issue 10: the dispatcher surfaces WHY an action was blocked
             // (unsupported action, another modality just acted, calibration owns
@@ -608,7 +617,7 @@ class GestureControlAccessibilityService : AccessibilityService() {
         return false
     }
 
-    private fun teardownSession() {
+    private fun teardownSession(isDestroy: Boolean = false) {
         CrashGuard.onFatalLoop = null
         isInitializedOk = false
         publishConnectionState(false)
@@ -628,7 +637,7 @@ class GestureControlAccessibilityService : AccessibilityService() {
         pinchLatchedEyeMode = false
         mainHandler.removeCallbacksAndMessages(null)
         unregisterScreenStateReceiver()
-        stopTrackingPipeline()
+        stopTrackingPipeline(isDestroy = isDestroy)
         runCatching { nativeHidMouseController?.stop() }
         nativeHidAdapter?.reset()
         nativeHidAdapter = null
@@ -637,10 +646,6 @@ class GestureControlAccessibilityService : AccessibilityService() {
         actionDispatcher?.blockReasonHub?.onChange = null // Issue 10: no leak
         actionDispatcher?.cancelActiveDrag()
         actionDispatcher?.detachService()
-        // GestureDetector is application-scoped. Closing it here permanently cancels
-        // its internal state, so toggling accessibility Off/On in the same process
-        // reconnects to a dead detector. Reset transient state instead.
-        gestureDetector?.reset()
         cursorController?.hide()
         stopCameraService()
     }
@@ -648,7 +653,7 @@ class GestureControlAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         // Tear down BEFORE calling super.onDestroy() (fix #64).
         Timber.i("GestureControlAccessibilityService destroyed")
-        teardownSession()
+        teardownSession(isDestroy = true)
         gestureDetector = null
         serviceScope.cancel()
         super.onDestroy()
@@ -692,6 +697,7 @@ class GestureControlAccessibilityService : AccessibilityService() {
         keyboardWindowOverCursor = false
         lastKeyboardWindowCheckMs = 0L
         pinchLatchedEyeMode = false
+        lastGazeActionable = false
         resetDwellState()
         (cursorController as? com.aircontrol.control.CursorControllerImpl)?.clearPinClick()
         cursorOverlay?.updateScreenSize(screenWidth, screenHeight)
@@ -818,16 +824,28 @@ class GestureControlAccessibilityService : AccessibilityService() {
                             statusOverlay = StatusOverlay(this@GestureControlAccessibilityService).apply {
                                 onTap = {
                                     hapticChoreographer.play(HapticCue.HOVER_TICK, currentPreferences.hapticFeedback)
-                                    val action = if (CameraService.isPaused.value) {
-                                        CameraService.ACTION_RESUME
-                                    } else {
-                                        CameraService.ACTION_PAUSE
-                                    }
-                                    runCatching {
-                                        startService(
-                                            android.content.Intent(this@GestureControlAccessibilityService, CameraService::class.java)
-                                                .setAction(action),
-                                        )
+                                    val svcState = CameraService.serviceState.value
+                                    when {
+                                        svcState.actualState == com.aircontrol.camera.TrackingState.STOPPED ||
+                                            svcState.actualState == com.aircontrol.camera.TrackingState.FAILED -> {
+                                            cameraServiceManager?.startTracking()
+                                        }
+                                        CameraService.isPaused.value -> {
+                                            runCatching {
+                                                startService(
+                                                    android.content.Intent(this@GestureControlAccessibilityService, CameraService::class.java)
+                                                        .setAction(CameraService.ACTION_RESUME),
+                                                )
+                                            }
+                                        }
+                                        else -> {
+                                            runCatching {
+                                                startService(
+                                                    android.content.Intent(this@GestureControlAccessibilityService, CameraService::class.java)
+                                                        .setAction(CameraService.ACTION_PAUSE),
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                                 onLongPress = {
@@ -995,7 +1013,7 @@ class GestureControlAccessibilityService : AccessibilityService() {
                 }
             }
             handTracker?.handFrames?.collectGuarded("native hid hand") { frame ->
-                if (!hidEnabled.get()) return@collectGuarded
+                if (!hidEnabled.get() || com.aircontrol.ui.Suppression.isSuppressed()) return@collectGuarded
                 val nowMs = SystemClock.elapsedRealtime()
                 if (!hidFreshness.accept(frame.timestampMs, frame.isDetected, nowMs)) return@collectGuarded
                 val preference = currentPreferences.handPreference
@@ -1081,10 +1099,10 @@ class GestureControlAccessibilityService : AccessibilityService() {
                                 }
                             }
                             GestureEngineState.ARMING -> {
-                                // Show the reticle while arming so the golden progress arc renders smoothly.
+                                // Only mark disarmed; handleCursorEvent moves the cursor to the real
+                                // hand position and shows it, avoiding a stale ring at (0, 0).
                                 if (currentPreferences.cursorEnabled) {
                                     cursorOverlay?.setArmed(false)
-                                    cursorOverlay?.show()
                                 }
                             }
                         }
@@ -1126,10 +1144,21 @@ class GestureControlAccessibilityService : AccessibilityService() {
             }
         })
 
-        // CameraService pause state → PAUSED status pill readout.
+        // CameraService pause state → PAUSED status pill readout + hide active cursor.
         pipelineJobs.add(serviceScope.launchGuarded("camera paused", restart = true) {
             CameraService.isPaused.collectGuarded("camera paused") { paused ->
+                if (paused) {
+                    cancelPendingHandMove()
+                    cancelPendingGazeMove()
+                    cursorController?.hide()
+                    resetDwellState()
+                    lastGazeActionable = false
+                }
                 withContext(Dispatchers.Main) {
+                    if (paused) {
+                        cursorOverlay?.setArmed(false)
+                        cursorOverlay?.hide()
+                    }
                     if (currentPreferences.statusPillEnabled) {
                         statusOverlay?.updatePaused(paused)
                     }
@@ -1160,6 +1189,7 @@ class GestureControlAccessibilityService : AccessibilityService() {
                         (!currentPreferences.cursorEnabled && !currentPreferences.blinkClickEnabled)
                     ) {
                         cancelPendingGazeMove()
+                        lastGazeActionable = false
                         setGazeTracking(false)
                         return@gaze
                     }
@@ -1176,10 +1206,12 @@ class GestureControlAccessibilityService : AccessibilityService() {
                             // consecutive misses crossed the hysteresis bound.
                             gazeMissCount = 0
                             faceStableSinceMs = 0L
+                            lastGazeActionable = false
                             recordBlockReason(BlockReason.FACE_LOST) // Fix (verified E2)
                             // P0-3: a queued gaze move must die with the transition, or the frame
                             // callback would re-show the cursor the frame after it was hidden.
                             cancelPendingGazeMove()
+                            resetDwellState()
                             setGazeTracking(false)
                             withContext(Dispatchers.Main) { cursorOverlay?.hide() }
                             cursorController?.hide()
@@ -1224,7 +1256,9 @@ class GestureControlAccessibilityService : AccessibilityService() {
                     // stop the cursor from moving, but all of which should stop a
                     // blind tap from landing in the wrong place.
                     val gazeActionable = gaze.isActionable
-                    if (currentPreferences.blinkClickEnabled) {
+                    if (!currentPreferences.blinkClickEnabled) {
+                        lastGazeActionable = false
+                    } else {
                         val wasClosedBefore = blinkDetector.isClosed()
                         // Fix A7: measure blink duration on the monotonic sample clock.
                         val blinkResult = blinkDetector.update(gaze.ear, sampleTimeMs)
@@ -1240,14 +1274,12 @@ class GestureControlAccessibilityService : AccessibilityService() {
                             resetDwellState()
                             return@gaze
                         } else if (blinkResult == com.aircontrol.tracking.BlinkResult.CLICK) {
-                            // Fix (audit #6/#7): a NATURAL blink fires mid-saccade
-                            // all the time — that is how eyes work — and clicking
-                            // then both fires unintentionally AND lands on the
-                            // previous location. An intentional blink happens
-                            // after the user has settled their gaze ON the target:
-                            // require a brief still window before the closure
-                            // counts as a click. Moving-eyes blinks are dropped.
-                            if (sampleTimeMs - lastGazeMoveMs < BLINK_INTENT_STILLNESS_MS) {
+                            // Compare eye movement against blink closure START (not completion):
+                            // minBlinkMs (~120ms) already exceeds BLINK_INTENT_STILLNESS_MS (90ms).
+                            val closureStart = blinkDetector.lastBlinkClosureStartMs
+                            if (closureStart > 0L && lastGazeMoveMs > 0L &&
+                                closureStart - lastGazeMoveMs in -250L until BLINK_INTENT_STILLNESS_MS
+                            ) {
                                 Timber.d("Blink during eye movement ignored (not intentional)")
                                 // Fix (verified E1/E2): no more silent blink drops.
                                 recordBlockReason(BlockReason.BLINK_DURING_MOVEMENT)
@@ -1257,7 +1289,6 @@ class GestureControlAccessibilityService : AccessibilityService() {
                             // Issue 7: Pre-blink position rollback. Irises drop as eyelids close,
                             // causing cursor distortion in the last frame before complete closure.
                             // Dispatch tap at the rock-solid gaze coordinate from right before closure began.
-                            val closureStart = blinkDetector.lastBlinkClosureStartMs
                             val tapTarget = if (closureStart > 0L) {
                                 getGazeBefore(closureStart, PRE_BLINK_LOOKBACK_MS) ?: (gazeCursorX to gazeCursorY)
                             } else {
@@ -1434,16 +1465,26 @@ class GestureControlAccessibilityService : AccessibilityService() {
         })
     }
 
-    private fun stopTrackingPipeline() {
+    private fun stopTrackingPipeline(isDestroy: Boolean = false) {
         // P0-3: dropping the transport here also covers pause/trim/screen-off, because no
         // collector survives this call to publish a new target.
         cancelPendingGazeMove()
         cancelPendingHandMove()
+        lastGazeActionable = false
         synchronized(pipelineJobs) {
             pipelineJobs.forEach { it.cancel() }
             pipelineJobs.clear()
         }
-        gestureDetector?.reset()
+        val detector = gestureDetector ?: return
+        if (isDestroy) {
+            java.util.concurrent.CompletableFuture.runAsync {
+                runCatching { detector.reset() }
+            }
+        } else {
+            serviceScope.launch(Dispatchers.Default) {
+                runCatching { detector.resetSuspending() }
+            }
+        }
     }
 
     /**
@@ -1472,11 +1513,13 @@ class GestureControlAccessibilityService : AccessibilityService() {
         val (smoothX, smoothY) = cursorSmoother.filter(
             event.x, event.y, event.timestampMs,
         )
+        // Move the overlay visually during ARMING so the golden arc tracks the hand
+        // instead of appearing frozen at (0, 0), while suppressing dwell/hover/click side effects.
+        handTransport.publish(smoothX to smoothY)
+        cursorController?.updatePosition(smoothX, smoothY)
         if (event.isSilent) return
 
         handleCursorStillness(smoothX, smoothY, event.timestampMs)
-        handTransport.publish(smoothX to smoothY)
-        cursorController?.updatePosition(smoothX, smoothY)
         com.aircontrol.runtime.PerfTelemetry.recordCursorDispatched(
             event.timestampMs,
             SystemClock.elapsedRealtime(),
@@ -1617,6 +1660,9 @@ class GestureControlAccessibilityService : AccessibilityService() {
         val dispatchedWithGaze = pinchLatchedEyeMode && event is GestureEvent.Pinch
         if (event is GestureEvent.Pinch && event.phase == com.aircontrol.gesture.model.PinchPhase.END) {
             pinchLatchedEyeMode = false
+        }
+        if (event is GestureEvent.Swipe) {
+            lastSwipeDispatchedAtMs = SystemClock.elapsedRealtime()
         }
         val dispatched = withContext(Dispatchers.Main) {
             dispatcher.dispatch(
@@ -2244,13 +2290,17 @@ class GestureControlAccessibilityService : AccessibilityService() {
             if (resetHoverNow) {
                 serviceScope.launch(Dispatchers.Main) { cursorOverlay?.resetHover() }
             }
+            resetDwellState()
             postDwellProgress(0f)
             return
         }
 
         // Fix (verified E5): content moved under the stationary cursor during the dwell.
-        val initialStamp = synchronized(dwellStateLock) { dwellContentStamp }
+        val (initialStamp, alreadyFired, dwellAllowed) = synchronized(dwellStateLock) {
+            Triple(dwellContentStamp, dwellFired, fixationDwellAllowed)
+        }
         if (currentPreferences.gesturesEnabled && currentPreferences.dwellEnabled &&
+            !alreadyFired && dwellAllowed &&
             stationarySinceMs > 0L && stillMs >= currentPreferences.dwellDurationMs - 50L
         ) {
             val currentStamp = contentStampAt(x, y, isGaze)

@@ -90,7 +90,7 @@ class CursorControllerImpl @Inject constructor() : CursorController {
     }
 
     override fun show() {
-        _cursorState.update { it.copy(isVisible = true, isPressed = false) }
+        _cursorState.update { it.copy(isVisible = true) }
     }
 
     override fun hide() {
@@ -106,8 +106,10 @@ class CursorControllerImpl @Inject constructor() : CursorController {
             clearPinClick()
             return
         }
-        val packed = (java.lang.Float.floatToRawIntBits(x.coerceIn(0f, 1f)).toLong() shl 32) or
-            (java.lang.Float.floatToRawIntBits(y.coerceIn(0f, 1f)).toLong() and 0xffffffffL)
+        val nx = x.coerceIn(0f, 1f).let { if (it == 0f) 0f else it }
+        val ny = y.coerceIn(0f, 1f).let { if (it == 0f) 0f else it }
+        val packed = (java.lang.Float.floatToRawIntBits(nx).toLong() shl 32) or
+            (java.lang.Float.floatToRawIntBits(ny).toLong() and 0xffffffffL)
         pinnedPacked.set(packed)
     }
 

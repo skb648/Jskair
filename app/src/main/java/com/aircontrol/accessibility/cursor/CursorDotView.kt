@@ -506,7 +506,7 @@ class CursorDotView(
         private const val DWELL_STROKE_DP = 2.2f
         private const val RIPPLE_MIN_DP = 6f
         private const val RIPPLE_MAX_DP = 16f
-        private const val SWIPE_START_DP = 8f
-        private const val SWIPE_END_DP = 24f
+        private const val SWIPE_START_DP = 7f
+        private const val SWIPE_END_DP = 18f
     }
 }

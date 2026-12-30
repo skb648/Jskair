@@ -83,9 +83,10 @@ class LatestWinsTransport<T : Any>(
         return value
     }
 
-    /** Drops the pending target (still-scheduled frame callback will find nothing to do). */
+    /** Drops the pending target and clears the scheduled flag so subsequent publishes reschedule safely. */
     fun reset() {
         pending.set(null)
+        frameScheduled.set(false)
     }
 
     /** Snapshot of the counters, for the Debug screen and the perf matrix. */

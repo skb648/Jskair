@@ -17,7 +17,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.util.Log
+import android.os.SystemClock
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -28,6 +28,7 @@ import javax.inject.Singleton
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import timber.log.Timber
 
 /**
  * Experimental Bluetooth HID mouse path. Public BluetoothHidDevice APIs are
@@ -35,6 +36,7 @@ import kotlinx.coroutines.flow.asStateFlow
  * before touching an API-28 symbol on older devices.
  */
 private const val TAG = "NativeHidController"
+private const val PERMISSION_CACHE_MS = 500L
 
 @Singleton
 class NativeHidMouseController @Inject constructor(
@@ -48,15 +50,25 @@ class NativeHidMouseController @Inject constructor(
     @Volatile private var connectedHost: BluetoothDevice? = null
     @Volatile private var wantActive = false
     @Volatile private var sessionGen = 0L
+    @Volatile private var cachedBtPermission = false
+    @Volatile private var cachedBtPermissionAtMs = 0L
     private var isReceiverRegistered = false
     private val reportBuffer = ByteArray(HidMouseDescriptor.REPORT_SIZE)
     private val callbackExecutor: Executor = Executor { it.run() }
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    private fun hasBluetoothConnectPermission(): Boolean =
-        Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
-            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) ==
+    private fun hasBluetoothConnectPermission(useCache: Boolean = false): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+        val now = SystemClock.elapsedRealtime()
+        if (useCache && now - cachedBtPermissionAtMs in 0L until PERMISSION_CACHE_MS) {
+            return cachedBtPermission
+        }
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) ==
             PackageManager.PERMISSION_GRANTED
+        cachedBtPermission = granted
+        cachedBtPermissionAtMs = now
+        return granted
+    }
 
     /**
      * Keep the API-28-only constructor inside an explicitly API-gated method.
@@ -79,7 +91,7 @@ class NativeHidMouseController @Inject constructor(
         override fun onAppStatusChanged(pluggedDevice: BluetoothDevice?, registered: Boolean) {
             synchronized(this@NativeHidMouseController) {
                 if (gen != sessionGen || !wantActive) return
-                Log.i(TAG, "HID app status: registered=$registered hostPresent=${pluggedDevice != null}")
+                Timber.tag(TAG).i("HID app status: registered=$registered hostPresent=${pluggedDevice != null}")
                 if (registered) {
                     val isHostConnected = pluggedDevice != null && try {
                         hidDevice?.getConnectionState(pluggedDevice) == BluetoothProfile.STATE_CONNECTED
@@ -94,6 +106,7 @@ class NativeHidMouseController @Inject constructor(
                     }
                 } else {
                     connectedHost = null
+                    wantActive = false
                     setState(NativeHidMouseState.ERROR, "HID app unregistered (OEM/profile limitation)")
                 }
             }
@@ -102,7 +115,7 @@ class NativeHidMouseController @Inject constructor(
         override fun onConnectionStateChanged(device: BluetoothDevice, state: Int) {
             synchronized(this@NativeHidMouseController) {
                 if (gen != sessionGen) return
-                Log.i(TAG, "HID connection state ${stateName(state)}")
+                Timber.tag(TAG).i("HID connection state ${stateName(state)}")
                 when (state) {
                     BluetoothProfile.STATE_CONNECTED -> {
                         if (!wantActive) return
@@ -130,28 +143,34 @@ class NativeHidMouseController @Inject constructor(
         }
 
         override fun onGetReport(device: BluetoothDevice, type: Byte, id: Byte, bufferSize: Int) {
-            Log.d(TAG, "onGetReport type=$type id=$id")
+            Timber.tag(TAG).d("onGetReport type=$type id=$id")
             reportUnsupported(device)
         }
 
         override fun onSetReport(device: BluetoothDevice, type: Byte, id: Byte, data: ByteArray?) {
-            Log.d(TAG, "onSetReport type=$type id=$id")
+            Timber.tag(TAG).d("onSetReport type=$type id=$id")
             reportUnsupported(device)
         }
 
         override fun onSetProtocol(device: BluetoothDevice, protocol: Byte) {
-            Log.d(TAG, "onSetProtocol protocol=$protocol")
-            reportUnsupported(device)
+            Timber.tag(TAG).d("onSetProtocol protocol=$protocol")
+            try {
+                hidDevice?.reportError(device, BluetoothHidDevice.ERROR_RSP_SUCCESS)
+            } catch (_: SecurityException) {
+                Timber.tag(TAG).w("onSetProtocol ack permission denied")
+            } catch (t: Throwable) {
+                Timber.tag(TAG).w("onSetProtocol ack failed: ${t.message}")
+            }
         }
 
         override fun onInterruptData(device: BluetoothDevice, reportId: Byte, data: ByteArray?) {
-            Log.d(TAG, "onInterruptData reportId=$reportId")
+            Timber.tag(TAG).d("onInterruptData reportId=$reportId")
         }
 
         override fun onVirtualCableUnplug(device: BluetoothDevice) {
             synchronized(this@NativeHidMouseController) {
                 if (gen != sessionGen) return
-                Log.i(TAG, "Virtual cable unplugged")
+                Timber.tag(TAG).i("Virtual cable unplugged")
                 connectedHost = null
                 if (wantActive) setState(NativeHidMouseState.REGISTERED) else setState(NativeHidMouseState.OFF)
             }
@@ -161,9 +180,9 @@ class NativeHidMouseController @Inject constructor(
             try {
                 hidDevice?.reportError(device, BluetoothHidDevice.ERROR_RSP_UNSUPPORTED_REQ)
             } catch (_: SecurityException) {
-                Log.w(TAG, "reportError permission denied")
+                Timber.tag(TAG).w("reportError permission denied")
             } catch (t: Throwable) {
-                Log.w(TAG, "reportError failed: ${t.message}")
+                Timber.tag(TAG).w("reportError failed: ${t.message}")
             }
         }
     }
@@ -173,15 +192,16 @@ class NativeHidMouseController @Inject constructor(
             if (intent?.action != BluetoothAdapter.ACTION_STATE_CHANGED) return
             when (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)) {
                 BluetoothAdapter.STATE_ON -> {
-                    Log.i(TAG, "Bluetooth on — trying HID registration")
+                    Timber.tag(TAG).i("Bluetooth on — trying HID registration")
                     synchronized(this@NativeHidMouseController) {
                         if (wantActive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) registerProxy()
                     }
                 }
                 BluetoothAdapter.STATE_TURNING_OFF, BluetoothAdapter.STATE_OFF -> {
-                    Log.w(TAG, "Bluetooth off — HID path suspended")
+                    Timber.tag(TAG).w("Bluetooth off — HID path suspended")
                     synchronized(this@NativeHidMouseController) {
                         sessionGen++
+                        mainHandler.removeCallbacksAndMessages(null)
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                             closeProxyLocked()
                         } else {
@@ -204,12 +224,14 @@ class NativeHidMouseController @Inject constructor(
         wantActive = true
         sessionGen++
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            wantActive = false
             setState(NativeHidMouseState.UNSUPPORTED, "BluetoothHidDevice requires Android 9+ (API 28)")
             return
         }
         val manager = context.getSystemService(BluetoothManager::class.java)
         adapter = manager?.adapter
         if (adapter == null) {
+            wantActive = false
             setState(NativeHidMouseState.UNSUPPORTED, "No Bluetooth adapter on this device")
             return
         }
@@ -223,10 +245,11 @@ class NativeHidMouseController @Inject constructor(
                 )
                 isReceiverRegistered = true
             } catch (e: Exception) {
-                Log.w(TAG, "Failed to register Bluetooth state receiver: ${e.message}")
+                Timber.tag(TAG).w("Failed to register Bluetooth state receiver: ${e.message}")
             }
         }
         if (!hasBluetoothConnectPermission()) {
+            wantActive = false
             setState(NativeHidMouseState.ERROR, "Missing BLUETOOTH_CONNECT permission")
             return
         }
@@ -241,6 +264,7 @@ class NativeHidMouseController @Inject constructor(
     fun stop() {
         wantActive = false
         sessionGen++
+        cachedBtPermissionAtMs = 0L
         mainHandler.removeCallbacksAndMessages(null)
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
             hidDevice = null
@@ -270,17 +294,17 @@ class NativeHidMouseController @Inject constructor(
                 try {
                     hid.disconnect(host)
                 } catch (_: SecurityException) {
-                    Log.w(TAG, "disconnect permission denied during stop")
+                    Timber.tag(TAG).w("disconnect permission denied during stop")
                 } catch (t: Throwable) {
-                    Log.w(TAG, "disconnect failed during stop: ${t.message}")
+                    Timber.tag(TAG).w("disconnect failed during stop: ${t.message}")
                 }
             }
             try {
                 hid.unregisterApp()
             } catch (_: SecurityException) {
-                Log.w(TAG, "unregisterApp permission")
+                Timber.tag(TAG).w("unregisterApp permission")
             } catch (t: Throwable) {
-                Log.w(TAG, "unregisterApp failed: ${t.message}")
+                Timber.tag(TAG).w("unregisterApp failed: ${t.message}")
             }
             try {
                 adapter?.closeProfileProxy(BluetoothProfile.HID_DEVICE, hid)
@@ -301,44 +325,49 @@ class NativeHidMouseController @Inject constructor(
                 .map { HidHostInfo(name = it.name ?: "Bluetooth device", address = it.address) }
                 .sortedBy { it.name.lowercase(Locale.ROOT) }
         } catch (se: SecurityException) {
-            Log.w(TAG, "bondedDevices permission denied")
+            cachedBtPermission = false
+            cachedBtPermissionAtMs = 0L
+            Timber.tag(TAG).w("bondedDevices permission denied")
             emptyList()
         }
     }
 
     @Synchronized
     fun connectHost(address: String) {
+        val gen = sessionGen
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
-            setStateSafe(NativeHidMouseState.UNSUPPORTED, "Bluetooth HID requires Android 9+")
+            setStateSafe(gen, NativeHidMouseState.UNSUPPORTED, "Bluetooth HID requires Android 9+")
             return
         }
         if (!hasBluetoothConnectPermission()) {
-            setStateSafe(NativeHidMouseState.ERROR, "Missing BLUETOOTH_CONNECT permission")
+            setStateSafe(gen, NativeHidMouseState.ERROR, "Missing BLUETOOTH_CONNECT permission")
             return
         }
         if (!BluetoothAdapter.checkBluetoothAddress(address)) {
-            setStateSafe(NativeHidMouseState.ERROR, "Invalid host address")
+            setStateSafe(gen, NativeHidMouseState.ERROR, "Invalid host address")
             return
         }
-        val adapter = this.adapter ?: return setStateSafe(NativeHidMouseState.ERROR, "Bluetooth adapter unavailable")
-        val hid = hidDevice ?: return setStateSafe(NativeHidMouseState.ERROR, "HID device not registered yet")
+        val adapter = this.adapter ?: return setStateSafe(gen, NativeHidMouseState.ERROR, "Bluetooth adapter unavailable")
+        val hid = hidDevice ?: return setStateSafe(gen, NativeHidMouseState.ERROR, "HID device not registered yet")
         val device = try {
             adapter.getRemoteDevice(address)
         } catch (_: Throwable) {
-            return setStateSafe(NativeHidMouseState.ERROR, "Invalid host address")
+            return setStateSafe(gen, NativeHidMouseState.ERROR, "Invalid host address")
         }
         try {
             if (device.bondState != BluetoothDevice.BOND_BONDED) {
-                setStateSafe(NativeHidMouseState.ERROR, "Host device is not paired")
+                setStateSafe(gen, NativeHidMouseState.ERROR, "Host device is not paired")
                 return
             }
             setState(NativeHidMouseState.CONNECTING, host = device)
             val ok = hid.connect(device)
-            if (!ok) setStateSafe(NativeHidMouseState.ERROR, "HID connect() returned false (OEM may refuse HID Device role)")
+            if (!ok) setStateSafe(gen, NativeHidMouseState.ERROR, "HID connect() returned false (OEM may refuse HID Device role)")
         } catch (_: SecurityException) {
-            setStateSafe(NativeHidMouseState.ERROR, "Missing BLUETOOTH_CONNECT permission")
+            cachedBtPermission = false
+            cachedBtPermissionAtMs = 0L
+            setStateSafe(gen, NativeHidMouseState.ERROR, "Missing BLUETOOTH_CONNECT permission")
         } catch (t: Throwable) {
-            setStateSafe(NativeHidMouseState.ERROR, "HID connect failed: ${t.message}")
+            setStateSafe(gen, NativeHidMouseState.ERROR, "HID connect failed: ${t.message}")
         }
     }
 
@@ -351,9 +380,11 @@ class NativeHidMouseController @Inject constructor(
         try {
             hid.disconnect(host)
         } catch (_: SecurityException) {
-            Log.w(TAG, "disconnect permission denied")
+            cachedBtPermission = false
+            cachedBtPermissionAtMs = 0L
+            Timber.tag(TAG).w("disconnect permission denied")
         } catch (t: Throwable) {
-            Log.w(TAG, "disconnect failed: ${t.message}")
+            Timber.tag(TAG).w("disconnect failed: ${t.message}")
         }
     }
 
@@ -361,7 +392,7 @@ class NativeHidMouseController @Inject constructor(
     override fun move(dx: Int, dy: Int): Boolean {
         if (dx == 0 && dy == 0) return true
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
-        if (!hasBluetoothConnectPermission()) return false
+        if (!hasBluetoothConnectPermission(useCache = true)) return false
         val hid = hidDevice ?: return false
         val host = connectedHost ?: return false
         if (_status.value.state != NativeHidMouseState.CONNECTED) return false
@@ -369,10 +400,12 @@ class NativeHidMouseController @Inject constructor(
         return try {
             hid.sendReport(host, HidMouseDescriptor.REPORT_ID, reportBuffer)
         } catch (_: SecurityException) {
-            setStateSafe(NativeHidMouseState.ERROR, "Missing BLUETOOTH_CONNECT permission")
+            cachedBtPermission = false
+            cachedBtPermissionAtMs = 0L
+            setStateSafe(sessionGen, NativeHidMouseState.ERROR, "Missing BLUETOOTH_CONNECT permission")
             false
         } catch (t: Throwable) {
-            Log.w(TAG, "sendReport failed: ${t.message}")
+            Timber.tag(TAG).w("sendReport failed: ${t.message}")
             false
         }
     }
@@ -384,6 +417,7 @@ class NativeHidMouseController @Inject constructor(
     private fun registerProxy() {
         if (hidDevice != null) return
         if (!hasBluetoothConnectPermission()) {
+            wantActive = false
             setState(NativeHidMouseState.ERROR, "Missing BLUETOOTH_CONNECT permission")
             return
         }
@@ -393,38 +427,51 @@ class NativeHidMouseController @Inject constructor(
             override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
                 val hid = proxy as? BluetoothHidDevice ?: run {
                     runCatching { adapter?.closeProfileProxy(profile, proxy) }
-                    setStateSafe(NativeHidMouseState.ERROR, "HID_DEVICE proxy unavailable")
+                    synchronized(this@NativeHidMouseController) {
+                        if (gen == sessionGen) {
+                            wantActive = false
+                            setStateSafe(gen, NativeHidMouseState.ERROR, "HID_DEVICE proxy unavailable")
+                        }
+                    }
                     return
                 }
-                var registeredOk = false
                 synchronized(this@NativeHidMouseController) {
                     if (!wantActive || gen != sessionGen) {
                         runCatching { adapter?.closeProfileProxy(BluetoothProfile.HID_DEVICE, hid) }
                         return
                     }
+                    // Assign before registerApp() so a synchronous onAppStatusChanged callback sees hidDevice.
+                    hidDevice = hid
                     try {
-                        registeredOk = hid.registerApp(
+                        val registeredOk = hid.registerApp(
                             createSdpSettings(),
                             qosSettings(),
                             qosSettings(),
                             callbackExecutor,
                             createHidCallback(gen),
                         )
-                        if (registeredOk) {
-                            hidDevice = hid
-                        } else {
+                        if (!registeredOk) {
+                            hidDevice = null
+                            wantActive = false
                             runCatching { adapter?.closeProfileProxy(BluetoothProfile.HID_DEVICE, hid) }
                             setStateSafe(
+                                gen,
                                 NativeHidMouseState.ERROR,
                                 "registerApp returned false (OEM may block HID Device role)",
                             )
                         }
                     } catch (_: SecurityException) {
+                        hidDevice = null
+                        wantActive = false
+                        cachedBtPermission = false
+                        cachedBtPermissionAtMs = 0L
                         runCatching { adapter?.closeProfileProxy(BluetoothProfile.HID_DEVICE, hid) }
-                        setStateSafe(NativeHidMouseState.ERROR, "Missing BLUETOOTH_CONNECT permission")
+                        setStateSafe(gen, NativeHidMouseState.ERROR, "Missing BLUETOOTH_CONNECT permission")
                     } catch (t: Throwable) {
+                        hidDevice = null
+                        wantActive = false
                         runCatching { adapter?.closeProfileProxy(BluetoothProfile.HID_DEVICE, hid) }
-                        setStateSafe(NativeHidMouseState.ERROR, "registerApp failed: ${t.message}")
+                        setStateSafe(gen, NativeHidMouseState.ERROR, "registerApp failed: ${t.message}")
                     }
                 }
             }
@@ -432,11 +479,12 @@ class NativeHidMouseController @Inject constructor(
             override fun onServiceDisconnected(profile: Int) {
                 synchronized(this@NativeHidMouseController) {
                     if (gen != sessionGen) return
-                    Log.w(TAG, "HID profile service disconnected")
+                    Timber.tag(TAG).w("HID profile service disconnected")
                     hidDevice = null
                     connectedHost = null
                     if (wantActive) {
                         setStateSafe(
+                            gen,
                             NativeHidMouseState.AVAILABLE,
                             "Bluetooth HID service disconnected — toggle the feature to retry",
                         )
@@ -446,11 +494,14 @@ class NativeHidMouseController @Inject constructor(
         }
         try {
             if (adapter?.getProfileProxy(context, listener, BluetoothProfile.HID_DEVICE) != true) {
+                wantActive = false
                 setState(NativeHidMouseState.ERROR, "getProfileProxy failed (HID Device role unavailable on this build)")
             }
         } catch (_: SecurityException) {
+            wantActive = false
             setState(NativeHidMouseState.ERROR, "Missing Bluetooth permission")
         } catch (t: Throwable) {
+            wantActive = false
             setState(NativeHidMouseState.ERROR, "getProfileProxy failed: ${t.message}")
         }
     }
@@ -462,7 +513,7 @@ class NativeHidMouseController @Inject constructor(
             0, 0, 0, 0, 0,
         )
     } catch (t: Throwable) {
-        Log.w(TAG, "QoS settings unavailable: ${t.message}")
+        Timber.tag(TAG).w("QoS settings unavailable: ${t.message}")
         null
     }
 
@@ -478,11 +529,16 @@ class NativeHidMouseController @Inject constructor(
             },
             hostAddress = host?.address,
         )
-        Log.i(TAG, "state=$state reason=$reason hostPresent=${host != null}")
+        Timber.tag(TAG).i("state=$state reason=$reason hostPresent=${host != null}")
     }
 
-    private fun setStateSafe(state: NativeHidMouseState, reason: String? = null, host: BluetoothDevice? = null) {
-        mainHandler.post { setState(state, reason, host) }
+    private fun setStateSafe(gen: Long, state: NativeHidMouseState, reason: String? = null, host: BluetoothDevice? = null) {
+        mainHandler.post {
+            synchronized(this@NativeHidMouseController) {
+                if (gen != sessionGen) return@post
+                setState(state, reason, host)
+            }
+        }
     }
 
     private fun stateName(state: Int): String = when (state) {

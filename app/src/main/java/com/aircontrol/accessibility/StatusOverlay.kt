@@ -180,6 +180,7 @@ class StatusOverlay(
         hint.text = text
         hint.visibility = View.VISIBLE
         hint.requestLayout()
+        statusView?.contentDescription = "${labelView?.text.orEmpty()}. $text"
 
         hintAutoHideRunnable?.let { statusView?.removeCallbacks(it) }
         val runnable = Runnable {
@@ -195,6 +196,7 @@ class StatusOverlay(
         hintAutoHideRunnable?.let { statusView?.removeCallbacks(it) }
         hintAutoHideRunnable = null
         hintView?.visibility = View.GONE
+        statusView?.contentDescription = labelView?.text
     }
 
     /**
@@ -219,16 +221,28 @@ class StatusOverlay(
 
     // ========== Private implementation ==========
 
+    @android.annotation.SuppressLint("DiscouragedApi")
+    private fun navBarHeightPx(): Int {
+        val id = context.resources.getIdentifier("navigation_bar_height", "dimen", "android")
+        return if (id > 0) context.resources.getDimensionPixelSize(id) else dpToPx(24)
+    }
+
+    private fun hintMaxWidthPx(): Int = (screenWidth * 0.72f).toInt().coerceAtLeast(dpToPx(160))
+
+    private fun applyEdgeGravity(container: LinearLayout) {
+        container.gravity = if (anchoredRightEdge) Gravity.END else Gravity.START
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     private fun addView() {
         if (isAdded) return
 
         val container = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = android.view.Gravity.CENTER
+            gravity = if (anchoredRightEdge) Gravity.END else Gravity.START
             layoutDirection = View.LAYOUT_DIRECTION_LTR
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
-            minimumHeight = dpToPx(40)
+            minimumHeight = dpToPx(48)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -249,11 +263,14 @@ class StatusOverlay(
         }
         container.addView(labelView)
 
-        // One-line block-reason / action flash hint (hidden until [showHint] is called).
+        // Block-reason / action flash hint (hidden until [showHint] is called).
         hintView = TextView(context).apply {
             textSize = 9.5f
             typeface = android.graphics.Typeface.MONOSPACE
             setTextColor(android.graphics.Color.parseColor("#E2E8F0"))
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            maxWidth = hintMaxWidthPx()
             visibility = View.GONE
             setPadding(dpToPx(10), dpToPx(3), dpToPx(10), dpToPx(4))
             background = android.graphics.drawable.GradientDrawable().apply {
@@ -277,6 +294,7 @@ class StatusOverlay(
             windowManager.addView(statusView, params)
             isAdded = true
             updateAppearance()
+            container.post { if (isAdded && statusView === container) reposition() }
         } catch (e: Exception) {
             Timber.e("Failed to add status overlay: %s", e.message)
             statusView = null
@@ -302,13 +320,18 @@ class StatusOverlay(
                 layoutInDisplayCutoutMode =
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             }
+            val minY = statusBarHeightPx()
+            val maxY = (screenHeight - navBarHeightPx() - dpToPx(48)).coerceAtLeast(minY)
             if (hasNormalizedPos) {
+                val estWidth = (labelView?.measuredWidth ?: 0).takeIf { it > 0 } ?: dpToPx(112)
                 posX = if (anchoredRightEdge) {
-                    (screenWidth - dpToPx(EDGE_SNAP_MARGIN_DP) - dpToPx(96)).coerceAtLeast(0)
+                    (screenWidth - dpToPx(EDGE_SNAP_MARGIN_DP) - estWidth).coerceAtLeast(0)
                 } else {
                     (posXFrac * screenWidth).toInt().coerceIn(0, screenWidth.coerceAtLeast(1))
                 }
-                posY = (posYFrac * screenHeight).toInt().coerceIn(0, screenHeight.coerceAtLeast(1))
+                posY = (posYFrac * screenHeight).toInt().coerceIn(minY, maxY)
+            } else {
+                posY = posY.coerceIn(minY, maxY)
             }
             x = posX
             y = posY
@@ -383,7 +406,8 @@ class StatusOverlay(
 
         label.text = statusText
         label.setTextColor(textColor)
-        statusView?.contentDescription = statusText
+        val visibleHint = hintView?.takeIf { it.visibility == View.VISIBLE }?.text
+        statusView?.contentDescription = if (!visibleHint.isNullOrBlank()) "$statusText. $visibleHint" else statusText
 
         val bgColor = if (dark) 0xE60B1324.toInt() else 0xF0F8FAFC.toInt()
         cachedDrawable.setColor(bgColor)
@@ -392,6 +416,7 @@ class StatusOverlay(
         label.background = cachedDrawable
 
         hintView?.let { hint ->
+            hint.maxWidth = hintMaxWidthPx()
             hint.setTextColor(if (dark) android.graphics.Color.parseColor("#E2E8F0") else android.graphics.Color.parseColor("#1E293B"))
             (hint.background as? android.graphics.drawable.GradientDrawable)?.apply {
                 setColor(if (dark) 0xE6090E1A.toInt() else 0xF2FFFFFF.toInt())
@@ -442,8 +467,10 @@ class StatusOverlay(
                 if (isDragging) {
                     val viewWidth = view.width
                     val viewHeight = view.height
+                    val minY = statusBarHeightPx()
+                    val maxY = (screenHeight - navBarHeightPx() - viewHeight).coerceAtLeast(minY)
                     params.x = (dragViewStartX + dx.toInt()).coerceIn(0, (screenWidth - viewWidth).coerceAtLeast(0))
-                    params.y = (dragViewStartY + dy.toInt()).coerceIn(0, (screenHeight - viewHeight).coerceAtLeast(0))
+                    params.y = (dragViewStartY + dy.toInt()).coerceIn(minY, maxY)
                     try {
                         windowManager.updateViewLayout(view, params)
                     } catch (_: Exception) {
@@ -464,6 +491,7 @@ class StatusOverlay(
                     val snapRight = centerX >= sw / 2
                     val targetX = if (snapRight) (maxX - margin).coerceAtLeast(margin) else margin
                     anchoredRightEdge = snapRight
+                    (view as? LinearLayout)?.let { applyEdgeGravity(it) }
                     posY = params.y
                     if (reducedMotion || event.actionMasked == MotionEvent.ACTION_CANCEL) {
                         params.x = targetX
@@ -536,12 +564,15 @@ class StatusOverlay(
     fun reposition() {
         val view = statusView ?: return
         val params = view.layoutParams as? WindowManager.LayoutParams ?: return
+        (view as? LinearLayout)?.let { applyEdgeGravity(it) }
         val viewWidth = view.width
         val viewHeight = view.height
         val sw = screenWidth
         val sh = screenHeight
         val maxX = (sw - viewWidth).coerceAtLeast(0)
         val margin = dpToPx(EDGE_SNAP_MARGIN_DP).coerceAtMost(maxX)
+        val minY = statusBarHeightPx()
+        val maxY = (sh - navBarHeightPx() - viewHeight).coerceAtLeast(minY)
         val targetX = when {
             hasNormalizedPos && anchoredRightEdge -> (maxX - margin).coerceAtLeast(margin)
             hasNormalizedPos -> margin
@@ -549,7 +580,7 @@ class StatusOverlay(
         }
         val targetY = if (hasNormalizedPos) (posYFrac * sh).toInt() else posY
         params.x = targetX.coerceIn(0, maxX)
-        params.y = targetY.coerceIn(0, (sh - viewHeight).coerceAtLeast(0))
+        params.y = targetY.coerceIn(minY, maxY)
         posX = params.x
         posY = params.y
         updateAppearance()

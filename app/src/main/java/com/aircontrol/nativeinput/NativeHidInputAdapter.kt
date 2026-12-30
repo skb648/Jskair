@@ -65,12 +65,24 @@ class NativeHidInputAdapter(
 
         // Dead zone: suppress tracker jitter while the hand is essentially
         // still, so the receiver's cursor does not creep — without discarding
-        // slow intentional accumulation toward the threshold.
-        if (abs(dxN) < DEAD_ZONE && abs(dyN) < DEAD_ZONE) return
+        // slow intentional accumulation toward the threshold. Still drain any
+        // leftover fling residual so the next tiny nudge cannot jump stale counts.
+        if (abs(dxN) < DEAD_ZONE && abs(dyN) < DEAD_ZONE) {
+            if (abs(residualX) >= 1f || abs(residualY) >= 1f) {
+                val outX = residualX.toInt().coerceIn(-127, 127)
+                val outY = residualY.toInt().coerceIn(-127, 127)
+                residualX = (residualX - outX).coerceIn(-MAX_RESIDUAL_CARRY, MAX_RESIDUAL_CARRY)
+                residualY = (residualY - outY).coerceIn(-MAX_RESIDUAL_CARRY, MAX_RESIDUAL_CARRY)
+                if (outX != 0 || outY != 0) input.move(outX, outY)
+            }
+            return
+        }
 
         prevX = palmX
         prevY = palmY
 
+        if (dxN * residualX < 0f) residualX = 0f
+        if (dyN * residualY < 0f) residualY = 0f
         residualX += dxN * GAIN
         residualY += dyN * GAIN
         val outX = residualX.toInt().coerceIn(-127, 127)

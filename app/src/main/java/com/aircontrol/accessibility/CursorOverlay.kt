@@ -166,6 +166,8 @@ class CursorOverlay(
         screenH: Int,
         directMapping: Boolean = false,
     ) {
+        if (!normX.isFinite() || !normY.isFinite()) return
+
         if (!isAdded) {
             addView()
             if (!isAdded) return
@@ -248,6 +250,7 @@ class CursorOverlay(
         stopVsyncLoop()
         velocityX = 0f
         velocityY = 0f
+        hasInitialized = false
         if (visibilityMachine.onHideRequest() == CursorVisibilityAction.START_FADE_OUT) {
             animateAlpha(0f, hideDelayMs) {
                 if (visibilityMachine.onFadeOutCompleted() == CursorVisibilityAction.MAKE_INVISIBLE) {
@@ -263,6 +266,13 @@ class CursorOverlay(
         if (width <= 0 || height <= 0) return
         screenWidth = width
         screenHeight = height
+        if (hasInitialized) {
+            currentScreenX = CursorGeometry.clampToScreen(currentScreenX, screenWidth)
+            currentScreenY = CursorGeometry.clampToScreen(currentScreenY, screenHeight)
+            renderedScreenX = CursorGeometry.clampToScreen(renderedScreenX, screenWidth)
+            renderedScreenY = CursorGeometry.clampToScreen(renderedScreenY, screenHeight)
+            applyTranslation(renderedScreenX, renderedScreenY)
+        }
     }
 
     fun pulse() {

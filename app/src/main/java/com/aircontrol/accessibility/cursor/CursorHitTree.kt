@@ -139,7 +139,11 @@ internal object BoundedCursorTreeWalk {
         val children = node.childCount
         if (children > 0) {
             for (i in children - 1 downTo 0) {
-                val child = node.childAt(i) ?: continue
+                val child = try {
+                    node.childAt(i)
+                } catch (_: Exception) {
+                    null
+                } ?: continue
                 try {
                     visits[0]++
                     if (visits[0] > MAX_VISITS) return Walk.Exhausted
