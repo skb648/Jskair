@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
@@ -43,6 +44,7 @@ data class CustomGestureCreatorState(
     val capturedTemplate: CustomGestureTrigger.LandmarkTemplateTrigger? = null,
     val isCapturingTemplate: Boolean = false,
     val templateCaptureFailed: Boolean = false,
+    val limitReached: Boolean = false,
     val isValid: Boolean = false,
     val isSaved: Boolean = false,
 )
@@ -59,17 +61,18 @@ class CustomGestureViewModel @Inject constructor(
     // camera ourselves for the capture; stop it again if we started it and
     // the user did not have gestures enabled.
     private var startedCameraForCapture = false
+    private var resumedCameraForCapture = false
+    private var captureJob: kotlinx.coroutines.Job? = null
+    private var editingOriginalGesture: CustomGesture? = null
+    @Volatile private var preCaptureGesturesEnabled = false
 
     init {
-        // Fix B-3: while a setup flow is on screen, the accessibility service
-        // must not act on the gestures the user is making *for* that flow. Without
-        // this, pinching to press "Next" also sent a tap through to the
-        // calibration screen, and swiping to test a pose scrolled the app out from
-        // under the finger. The service reads [Suppression.isSuppressed].
         Suppression.acquire()
     }
 
     override fun onCleared() {
+        captureJob?.cancel()
+        captureJob = null
         Suppression.release()
         releaseCaptureCamera()
         super.onCleared()
@@ -78,8 +81,15 @@ class CustomGestureViewModel @Inject constructor(
     private fun releaseCaptureCamera() {
         if (startedCameraForCapture) {
             startedCameraForCapture = false
-            // We only ever started it because tracking was already off.
-            cameraServiceManager.stopTracking()
+            if (!preCaptureGesturesEnabled) {
+                cameraServiceManager.stopTracking()
+            }
+        }
+        if (resumedCameraForCapture) {
+            resumedCameraForCapture = false
+            if (!preCaptureGesturesEnabled) {
+                cameraServiceManager.pauseTracking(systemInitiated = false)
+            }
         }
     }
 
@@ -96,6 +106,7 @@ class CustomGestureViewModel @Inject constructor(
     fun updateName(name: String) {
         _creatorState.value = _creatorState.value.copy(
             name = name,
+            limitReached = false,
             isValid = name.isNotBlank(),
         )
     }
@@ -116,10 +127,25 @@ class CustomGestureViewModel @Inject constructor(
         _creatorState.value = _creatorState.value.copy(selectedAction = action)
     }
 
+    fun clearCapturedTemplate() {
+        captureJob?.cancel()
+        captureJob = null
+        releaseCaptureCamera()
+        _creatorState.value = _creatorState.value.copy(
+            capturedTemplate = null,
+            isCapturingTemplate = false,
+            templateCaptureFailed = false,
+            isEditingLandmarkTemplate = false,
+        )
+    }
+
     fun startEditing(gesture: CustomGesture) {
+        captureJob?.cancel()
+        captureJob = null
+        releaseCaptureCamera()
+        editingOriginalGesture = gesture
         when (gesture.triggerPose) {
             is CustomGestureTrigger.FingerCount -> {
-                // Keep FingerCount trigger, don't default to PoseWithDirection
                 _creatorState.value = CustomGestureCreatorState(
                     name = gesture.name,
                     description = gesture.description,
@@ -129,14 +155,10 @@ class CustomGestureViewModel @Inject constructor(
                     isEditing = true,
                     editingGestureId = gesture.id,
                     isEditingFingerCount = true,
-                    isValid = true,
+                    isValid = gesture.name.isNotBlank(),
                 )
-                return // Don't continue with PoseWithDirection flow
             }
             is CustomGestureTrigger.LandmarkTemplateTrigger -> {
-                // Keep the recorded landmark template. Previously this fell through
-                // to the PoseWithDirection branch and silently replaced the recorded
-                // template with a PINCH pose, destroying the custom gesture.
                 _creatorState.value = CustomGestureCreatorState(
                     name = gesture.name,
                     description = gesture.description,
@@ -146,7 +168,7 @@ class CustomGestureViewModel @Inject constructor(
                     isEditing = true,
                     editingGestureId = gesture.id,
                     isEditingLandmarkTemplate = true,
-                    isValid = true,
+                    isValid = gesture.name.isNotBlank(),
                 )
             }
             else -> {
@@ -160,24 +182,20 @@ class CustomGestureViewModel @Inject constructor(
                     isEditing = true,
                     editingGestureId = gesture.id,
                     isEditingFingerCount = false,
-                    isValid = true,
+                    isValid = gesture.name.isNotBlank(),
                 )
             }
         }
     }
 
     fun resetCreator() {
+        captureJob?.cancel()
+        captureJob = null
+        releaseCaptureCamera()
+        editingOriginalGesture = null
         _creatorState.value = CustomGestureCreatorState()
     }
 
-    /**
-     * Fix (user test + audit #11/#12: custom gestures were effectively dead — a
-     * template trigger could only ever come from legacy persisted JSON; NOTHING
-     * in the app could record one). Samples the live hand tracker for a couple
-     * of seconds and averages the SAME normalization the engine matcher uses
-     * (pair distances / wrist→middle-MCP span), so the recorded template and
-     * live matching live in exactly one coordinate space.
-     */
     fun captureTemplate() {
         if (_creatorState.value.isCapturingTemplate) return
         _creatorState.value = _creatorState.value.copy(
@@ -185,69 +203,119 @@ class CustomGestureViewModel @Inject constructor(
             templateCaptureFailed = false,
             capturedTemplate = null,
         )
-        if (!cameraServiceManager.isTracking()) {
-            cameraServiceManager.startTracking()
-            startedCameraForCapture = true
-        }
-        viewModelScope.launch {
-            val frames = withTimeoutOrNull(TEMPLATE_CAPTURE_TIMEOUT_MS) {
-                handTracker.handFrames
-                    .filter { it.isDetected && it.landmarks.size >= 21 }
-                    .take(TEMPLATE_CAPTURE_FRAMES)
-                    .toList()
+        captureJob?.cancel()
+        captureJob = viewModelScope.launch {
+            preCaptureGesturesEnabled = runCatching {
+                settingsRepository.userPreferences.first().gesturesEnabled
+            }.getOrDefault(false)
+            if (!cameraServiceManager.isTracking()) {
+                cameraServiceManager.startTracking()
+                startedCameraForCapture = true
+            } else if (cameraServiceManager.isPaused()) {
+                cameraServiceManager.resumeTracking()
+                resumedCameraForCapture = true
             }
-            if (frames == null || frames.size < TEMPLATE_CAPTURE_FRAMES) {
+            try {
+                val frames = withTimeoutOrNull(TEMPLATE_CAPTURE_TIMEOUT_MS) {
+                    handTracker.handFrames
+                        .filter {
+                            it.isDetected &&
+                                it.landmarks.size >= 21 &&
+                                it.confidence.isFinite() &&
+                                it.confidence >= MIN_TEMPLATE_CAPTURE_CONFIDENCE
+                        }
+                        .take(TEMPLATE_CAPTURE_FRAMES)
+                        .toList()
+                }
+                if (frames == null || frames.size < TEMPLATE_CAPTURE_FRAMES) {
+                    _creatorState.value = _creatorState.value.copy(
+                        isCapturingTemplate = false,
+                        templateCaptureFailed = true,
+                    )
+                    Timber.w("Template capture failed: only %d usable frames", frames?.size ?: 0)
+                    return@launch
+                }
+                val pairCount = LandmarkTemplate.EXPECTED_DISTANCE_COUNT
+                val acc = FloatArray(pairCount)
+                val frameDist = FloatArray(pairCount)
+                var validFrames = 0
+                for (frame in frames) {
+                    val lm = frame.landmarks
+                    val aspect = frame.frameAspectRatio.takeIf { it.isFinite() && it in 0.4f..2.5f } ?: 1f
+                    val handSize = hypot((lm[0].x - lm[9].x) * aspect, lm[0].y - lm[9].y)
+                    if (!handSize.isFinite() || handSize < 1e-3f) continue
+                    var frameValid = true
+                    for (i in LandmarkTemplate.TEMPLATE_LANDMARK_PAIRS.indices) {
+                        val (a, b) = LandmarkTemplate.TEMPLATE_LANDMARK_PAIRS[i]
+                        val d = hypot((lm[a].x - lm[b].x) * aspect, lm[a].y - lm[b].y) / handSize
+                        if (!d.isFinite()) {
+                            frameValid = false
+                            break
+                        }
+                        frameDist[i] = d
+                    }
+                    if (!frameValid) continue
+                    for (i in 0 until pairCount) {
+                        acc[i] += frameDist[i]
+                    }
+                    validFrames++
+                }
+                if (validFrames == 0) {
+                    _creatorState.value = _creatorState.value.copy(
+                        isCapturingTemplate = false,
+                        templateCaptureFailed = true,
+                    )
+                    Timber.w("Template capture failed: zero valid frames after normalization")
+                    return@launch
+                }
+                val averaged = acc.map { it / validFrames }
+                if (averaged.any { !it.isFinite() }) {
+                    _creatorState.value = _creatorState.value.copy(
+                        isCapturingTemplate = false,
+                        templateCaptureFailed = true,
+                    )
+                    return@launch
+                }
+                // Match CustomGesture.id on edit or seed the ID used on create so
+                // ActionDispatcher (which matches CustomGesture.id == event.gestureId) finds it.
+                val templateGestureId = _creatorState.value.editingGestureId ?: UUID.randomUUID().toString()
+                val template = LandmarkTemplate(
+                    gestureId = templateGestureId,
+                    name = _creatorState.value.name.trim().ifBlank { "Shape" },
+                    normalizedDistances = averaged,
+                )
                 _creatorState.value = _creatorState.value.copy(
                     isCapturingTemplate = false,
-                    templateCaptureFailed = true,
+                    capturedTemplate = CustomGestureTrigger.LandmarkTemplateTrigger(template),
+                    isValid = _creatorState.value.name.isNotBlank(),
                 )
-                Timber.w("Template capture failed: only %d usable frames", frames?.size ?: 0)
+                Timber.i("Hand-shape template recorded (%d valid frames)", validFrames)
+            } finally {
                 releaseCaptureCamera()
-                return@launch
             }
-            val acc = FloatArray(LandmarkTemplate.EXPECTED_DISTANCE_COUNT)
-            for (frame in frames) {
-                val lm = frame.landmarks
-                // Same hand-size normalization as StaticPoseClassifier.
-                val handSize = hypot(lm[0].x - lm[9].x, lm[0].y - lm[9].y)
-                if (handSize < 1e-3f) continue
-                for (i in LandmarkTemplate.TEMPLATE_LANDMARK_PAIRS.indices) {
-                    val (a, b) = LandmarkTemplate.TEMPLATE_LANDMARK_PAIRS[i]
-                    acc[i] += hypot(lm[a].x - lm[b].x, lm[a].y - lm[b].y) / handSize
-                }
-            }
-            val averaged = acc.map { it / TEMPLATE_CAPTURE_FRAMES }
-            val template = LandmarkTemplate(
-                gestureId = UUID.randomUUID().toString(),
-                name = _creatorState.value.name.trim().ifBlank { "Shape" },
-                normalizedDistances = averaged,
-            )
-            _creatorState.value = _creatorState.value.copy(
-                isCapturingTemplate = false,
-                capturedTemplate = CustomGestureTrigger.LandmarkTemplateTrigger(template),
-                isValid = _creatorState.value.name.isNotBlank(),
-            )
-            Timber.i("Hand-shape template recorded (%d frames)", TEMPLATE_CAPTURE_FRAMES)
-            releaseCaptureCamera()
         }
     }
 
     fun saveGesture() {
         val state = _creatorState.value
-        if (!state.isValid) return
+        val trimmedName = state.name.trim()
+        if (!state.isValid || trimmedName.isEmpty()) return
 
-        // When editing, preserve the original isEnabled state and FingerCount trigger
+        if (!state.isEditing && customGestures.value.size >= MAX_CUSTOM_GESTURES) {
+            _creatorState.value = state.copy(limitReached = true)
+            Timber.w("Custom gesture limit reached (%d)", MAX_CUSTOM_GESTURES)
+            return
+        }
+
         val originalGesture = if (state.isEditing && state.editingGestureId != null) {
-            customGestures.value.find { it.id == state.editingGestureId }
+            editingOriginalGesture?.takeIf { it.id == state.editingGestureId }
+                ?: customGestures.value.find { it.id == state.editingGestureId }
         } else {
             null
         }
 
-        // Preserve the original trigger when editing FingerCount or recorded
-        // LandmarkTemplate gestures (neither is editable via this screen's
-        // pose/direction pickers, so rebuilding one would destroy it).
-        val triggerPose = when {
-            state.capturedTemplate != null -> state.capturedTemplate!!
+        val rawTrigger = when {
+            state.capturedTemplate != null -> state.capturedTemplate
             state.isEditingFingerCount && originalGesture?.triggerPose is CustomGestureTrigger.FingerCount ->
                 originalGesture.triggerPose
             state.isEditingLandmarkTemplate && originalGesture?.triggerPose is CustomGestureTrigger.LandmarkTemplateTrigger ->
@@ -258,9 +326,26 @@ class CustomGestureViewModel @Inject constructor(
             )
         }
 
+        val gestureId = when {
+            state.editingGestureId != null -> state.editingGestureId
+            rawTrigger is CustomGestureTrigger.LandmarkTemplateTrigger -> rawTrigger.template.gestureId
+            else -> UUID.randomUUID().toString()
+        }
+
+        val triggerPose = if (rawTrigger is CustomGestureTrigger.LandmarkTemplateTrigger) {
+            CustomGestureTrigger.LandmarkTemplateTrigger(
+                rawTrigger.template.copy(
+                    gestureId = gestureId,
+                    name = trimmedName,
+                ),
+            )
+        } else {
+            rawTrigger
+        }
+
         val gesture = CustomGesture(
-            id = state.editingGestureId ?: UUID.randomUUID().toString(),
-            name = state.name.trim(),
+            id = gestureId,
+            name = trimmedName,
             description = state.description.trim(),
             triggerPose = triggerPose,
             action = state.selectedAction,
@@ -273,7 +358,8 @@ class CustomGestureViewModel @Inject constructor(
             } else {
                 settingsRepository.addCustomGesture(gesture)
             }
-            _creatorState.value = _creatorState.value.copy(isSaved = true)
+            editingOriginalGesture = null
+            _creatorState.value = _creatorState.value.copy(isSaved = true, limitReached = false)
             Timber.i("Custom gesture saved: %s -> %s", gesture.name, gesture.action)
         }
     }
@@ -293,6 +379,8 @@ class CustomGestureViewModel @Inject constructor(
     companion object {
         /** ~2s of usable frames at ~15fps of clean hand detections. */
         private const val TEMPLATE_CAPTURE_FRAMES = 30
-        private const val TEMPLATE_CAPTURE_TIMEOUT_MS = 4_000L
+        private const val TEMPLATE_CAPTURE_TIMEOUT_MS = 10_000L
+        private const val MIN_TEMPLATE_CAPTURE_CONFIDENCE = 0.70f
+        private const val MAX_CUSTOM_GESTURES = 50
     }
 }

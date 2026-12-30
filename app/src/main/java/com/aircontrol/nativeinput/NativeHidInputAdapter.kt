@@ -62,26 +62,40 @@ class NativeHidInputAdapter(
 
         val dxN = palmX - prevX
         val dyN = palmY - prevY
+
+        // Dead zone: suppress tracker jitter while the hand is essentially
+        // still, so the receiver's cursor does not creep — without discarding
+        // slow intentional accumulation toward the threshold. Still drain any
+        // leftover fling residual so the next tiny nudge cannot jump stale counts.
+        if (abs(dxN) < DEAD_ZONE && abs(dyN) < DEAD_ZONE) {
+            if (abs(residualX) >= 1f || abs(residualY) >= 1f) {
+                val outX = residualX.toInt().coerceIn(-127, 127)
+                val outY = residualY.toInt().coerceIn(-127, 127)
+                residualX = (residualX - outX).coerceIn(-MAX_RESIDUAL_CARRY, MAX_RESIDUAL_CARRY)
+                residualY = (residualY - outY).coerceIn(-MAX_RESIDUAL_CARRY, MAX_RESIDUAL_CARRY)
+                if (outX != 0 || outY != 0) input.move(outX, outY)
+            }
+            return
+        }
+
         prevX = palmX
         prevY = palmY
 
-        // Dead zone: suppress tracker jitter while the hand is essentially
-        // still, so the receiver's cursor does not creep.
-        if (abs(dxN) < DEAD_ZONE && abs(dyN) < DEAD_ZONE) return
-
+        if (dxN * residualX < 0f) residualX = 0f
+        if (dyN * residualY < 0f) residualY = 0f
         residualX += dxN * GAIN
         residualY += dyN * GAIN
         val outX = residualX.toInt().coerceIn(-127, 127)
         val outY = residualY.toInt().coerceIn(-127, 127)
-        // Keep only the unsent remainder.
-        residualX -= outX
-        residualY -= outY
+        // Keep only the unsent remainder, bounded so a large fling cannot saturate reports for many frames.
+        residualX = (residualX - outX).coerceIn(-MAX_RESIDUAL_CARRY, MAX_RESIDUAL_CARRY)
+        residualY = (residualY - outY).coerceIn(-MAX_RESIDUAL_CARRY, MAX_RESIDUAL_CARRY)
 
         if (outX != 0 || outY != 0) {
             input.move(outX, outY)
-            if (debug != null && frame.timestampMs - lastDebugLogMs > DEBUG_LOG_INTERVAL_MS) {
+            if (debug != null && (lastDebugLogMs == 0L || frame.timestampMs - lastDebugLogMs > DEBUG_LOG_INTERVAL_MS || frame.timestampMs < lastDebugLogMs)) {
                 lastDebugLogMs = frame.timestampMs
-                debug.invoke("move dx=$outX dy=$outY (dN=%.4f,%.4f)".format(dxN, dyN))
+                debug.invoke(String.format(java.util.Locale.US, "move dx=%d dy=%d (dN=%.4f,%.4f)", outX, outY, dxN, dyN))
             }
         }
     }
@@ -102,6 +116,9 @@ class NativeHidInputAdapter(
 
         /** Normalized units; tracker jitter at rest is typically below this. */
         const val DEAD_ZONE = 0.0015f
+
+        /** Cap carried remainder to two full HID steps so a fling never stays saturated. */
+        private const val MAX_RESIDUAL_CARRY = 254f
 
         private const val DEBUG_LOG_INTERVAL_MS = 2_000L
     }

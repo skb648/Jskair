@@ -16,6 +16,9 @@ internal class InFlightCompletionSlot {
         val reservationToken: Long,
         val mediaPipeTimestampMs: Long,
         val onConsumed: (() -> Unit)?,
+        val widthPx: Int = 0,
+        val heightPx: Int = 0,
+        val sessionGeneration: Long = 0L,
     )
 
     private val pending = AtomicReference<Pending?>(null)

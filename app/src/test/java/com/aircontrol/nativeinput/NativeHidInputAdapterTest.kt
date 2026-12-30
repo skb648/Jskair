@@ -119,4 +119,54 @@ class NativeHidInputAdapterTest {
         assertEquals(100, input.lastDx) // 1/16 exact step × GAIN 1600
         assertEquals(0, input.lastDy)
     }
+
+    @Test
+    fun `slow movement below dead zone accumulates until threshold is crossed`() {
+        val input = RecordingInput()
+        val adapter = NativeHidInputAdapter(input)
+        adapter.onHandFrame(syntheticHandFrame(0.5000f, 0.5000f, timestampMs = 1_000L))
+        // Each step is 0.0004 (< DEAD_ZONE 0.0015), so individually suppressed;
+        // step 4 reaches 0.0016 (> DEAD_ZONE) and fires once; step 5 (+0.0004) stays suppressed.
+        var x = 0.5000f
+        repeat(5) { i ->
+            x += 0.0004f
+            adapter.onHandFrame(syntheticHandFrame(x, 0.5000f, timestampMs = 1_050L + i * 50L))
+        }
+        assertEquals(1, input.sent)
+        assertTrue("accumulated slow drift must move right", input.lastDx > 0)
+    }
+
+    @Test
+    fun `clamped fling residual drains during dead-zone frames`() {
+        val input = RecordingInput()
+        val adapter = NativeHidInputAdapter(input)
+        adapter.onHandFrame(syntheticHandFrame(0.10f, 0.50f, timestampMs = 1_000L))
+        // Large jump: sends 127 and clamps carried residual to 254.
+        adapter.onHandFrame(syntheticHandFrame(0.90f, 0.50f, timestampMs = 1_050L))
+        assertEquals(1, input.sent)
+        assertEquals(127, input.lastDx)
+        // Stationary frames inside dead zone must drain 127, 127, then go silent.
+        adapter.onHandFrame(syntheticHandFrame(0.90f, 0.50f, timestampMs = 1_100L))
+        assertEquals(2, input.sent)
+        assertEquals(127, input.lastDx)
+        adapter.onHandFrame(syntheticHandFrame(0.90f, 0.50f, timestampMs = 1_150L))
+        assertEquals(3, input.sent)
+        assertEquals(127, input.lastDx)
+        adapter.onHandFrame(syntheticHandFrame(0.90f, 0.50f, timestampMs = 1_200L))
+        assertEquals(3, input.sent)
+    }
+
+    @Test
+    fun `opposite-sign reversal clears residual carry instead of moving backward`() {
+        val input = RecordingInput()
+        val adapter = NativeHidInputAdapter(input)
+        adapter.onHandFrame(syntheticHandFrame(0.125f, 0.50f, timestampMs = 1_000L))
+        // Builds +254 residual carry (0.75 * 1600 = 1200 -> sends 127, clamps remainder to 254).
+        adapter.onHandFrame(syntheticHandFrame(0.875f, 0.50f, timestampMs = 1_050L))
+        assertEquals(127, input.lastDx)
+        // Reverse left by exact 1/256 (0.00390625f > DEAD_ZONE) -> -6.25 counts -> -6; positive carry cleared.
+        adapter.onHandFrame(syntheticHandFrame(0.87109375f, 0.50f, timestampMs = 1_100L))
+        assertEquals(2, input.sent)
+        assertEquals(-6, input.lastDx)
+    }
 }

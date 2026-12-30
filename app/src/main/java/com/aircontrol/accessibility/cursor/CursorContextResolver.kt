@@ -11,7 +11,13 @@ data class CursorNodeSnapshot(
     val isEnabled: Boolean = true,
     val isEditable: Boolean = false,
     val hasClickAction: Boolean = false,
-)
+    val boundsLeft: Int = 0,
+    val boundsTop: Int = 0,
+    val boundsRight: Int = 0,
+    val boundsBottom: Int = 0,
+) {
+    val hasValidBounds: Boolean get() = boundsRight > boundsLeft && boundsBottom > boundsTop
+}
 
 /**
  * Pure classifier: accessibility node facts → most appropriate [CursorIcon].

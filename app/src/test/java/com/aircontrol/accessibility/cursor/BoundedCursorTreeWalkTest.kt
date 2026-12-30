@@ -102,4 +102,42 @@ class BoundedCursorTreeWalkTest {
         assertNotNull(hit)
         assertTrue(childVisits <= BoundedCursorTreeWalk.MAX_VISITS + 1)
     }
+
+    @Test
+    fun `passive label inside enabled clickable parent inherits HAND`() {
+        val label = object : CursorHitNodeSource {
+            override val bounds: CursorRect? = rect(20, 20, 80, 40)
+            override val childCount: Int = 0
+            override fun childAt(index: Int): CursorHitNodeSource? = null
+            override fun snapshot() = CursorNodeSnapshot(className = "TextView", isClickable = false, isEnabled = true)
+        }
+        val button = object : CursorHitNodeSource {
+            override val bounds: CursorRect? = rect(10, 10, 90, 50)
+            override val childCount: Int = 1
+            override fun childAt(index: Int): CursorHitNodeSource = label
+            override fun snapshot() = CursorNodeSnapshot(className = "Button", isClickable = true, isEnabled = true)
+        }
+        val hit = BoundedCursorTreeWalk.hitTest(listOf(FakeWindow(false, button)), 40f, 30f)
+        assertNotNull(hit)
+        assertEquals(CursorIcon.HAND, CursorContextResolver.resolve(hit!!))
+    }
+
+    @Test
+    fun `disabled child inside clickable parent keeps ARROW`() {
+        val disabledLabel = object : CursorHitNodeSource {
+            override val bounds: CursorRect? = rect(20, 20, 80, 40)
+            override val childCount: Int = 0
+            override fun childAt(index: Int): CursorHitNodeSource? = null
+            override fun snapshot() = CursorNodeSnapshot(className = "TextView", isClickable = false, isEnabled = false)
+        }
+        val button = object : CursorHitNodeSource {
+            override val bounds: CursorRect? = rect(10, 10, 90, 50)
+            override val childCount: Int = 1
+            override fun childAt(index: Int): CursorHitNodeSource = disabledLabel
+            override fun snapshot() = CursorNodeSnapshot(className = "Button", isClickable = true, isEnabled = true)
+        }
+        val hit = BoundedCursorTreeWalk.hitTest(listOf(FakeWindow(false, button)), 40f, 30f)
+        assertNotNull(hit)
+        assertEquals(CursorIcon.ARROW, CursorContextResolver.resolve(hit!!))
+    }
 }

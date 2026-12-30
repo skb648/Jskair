@@ -171,6 +171,40 @@ class SwipeIntentTest {
         )
     }
 
+    @Test
+    fun `clearLastPosition preserves cooldown and stillness latch on hand loss`() {
+        val arbiter = SwipeIntentArbiter()
+        val evidence = SwipeEvidence(
+            netX = 0.45f,
+            netY = 0f,
+            displacementInHandSpans = 4.0f,
+            peakVelocitySpansPerSecond = 8.0f,
+            axisDominance = 10f,
+            directionalConsistency = 1.0f,
+            sampleCount = 6,
+            movingSteps = 5,
+            reversingSteps = 0,
+            trackingQuality = 0.95f,
+            landmarkResolution = 0.8f,
+            pathEfficiency = 1.0f,
+            headingDriftDeg = 0f,
+            direction = SwipeDirection.RIGHT,
+        )
+        // Hold candidate past MIN_CANDIDATE_MS to commit.
+        arbiter.decide(nowMs = 1_000L, evidence = evidence)
+        val commit = arbiter.decide(nowMs = 1_100L, evidence = evidence)
+        assertTrue("fixture must commit", commit.isCommit)
+        assertTrue(arbiter.isCoolingDownAt(1_150L))
+
+        // Hand disappears -> clearLastPosition keeps cooldown and stillness latch intact.
+        arbiter.clearLastPosition()
+        assertTrue("cooldown/stillness must survive clearLastPosition", arbiter.isCoolingDownAt(1_150L))
+        assertTrue("stillness latch must survive hand loss", arbiter.isAwaitingStillHand)
+        // First reappearance after loss primes the anchor without measuring a teleport jump.
+        assertFalse(arbiter.noteHandPosition(nowMs = 1_160L, xSpans = 9.0f, ySpans = 9.0f))
+        assertTrue("reappearance must remain latched until settled", arbiter.isAwaitingStillHand)
+    }
+
     // ---------------------------------------------------------------- the four axes
 
     /**

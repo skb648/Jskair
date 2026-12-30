@@ -39,7 +39,7 @@ class FaceLandmarkFrame private constructor(
     val trackerWidthPx: Int,
     val trackerHeightPx: Int,
     val isFrontCameraMirrored: Boolean,
-    val facialTransformationMatrix: FloatArray?,
+    private val rawFacialTransformationMatrix: FloatArray?,
     /** Primitive storage: three parallel arrays, x/y/z per captured landmark. */
     private val xs: FloatArray,
     private val ys: FloatArray,
@@ -57,7 +57,7 @@ class FaceLandmarkFrame private constructor(
         require(!slotMode || xs.size == FaceLandmarkSlots.USED_INDICES.size) {
             "a slot-mode frame holds exactly the used indices"
         }
-        require(facialTransformationMatrix == null || facialTransformationMatrix.size == 16) {
+        require(rawFacialTransformationMatrix == null || rawFacialTransformationMatrix.size == 16) {
             "facialTransformationMatrix must contain exactly 16 values"
         }
     }
@@ -72,6 +72,9 @@ class FaceLandmarkFrame private constructor(
 
     /** True when only [FaceLandmarkSlots.USED_INDICES] are captured (the production shape). */
     val isSlotMode: Boolean get() = slotMode
+
+    val facialTransformationMatrix: FloatArray?
+        get() = rawFacialTransformationMatrix?.copyOf()
 
     /**
      * List-shaped constructor: the caller's landmarks are copied into the primitive buffer once, so
@@ -94,7 +97,7 @@ class FaceLandmarkFrame private constructor(
         trackerWidthPx = trackerWidthPx,
         trackerHeightPx = trackerHeightPx,
         isFrontCameraMirrored = isFrontCameraMirrored,
-        facialTransformationMatrix = facialTransformationMatrix,
+        rawFacialTransformationMatrix = facialTransformationMatrix?.copyOf(),
         xs = FloatArray(landmarks.size) { i -> landmarks[i].x },
         ys = FloatArray(landmarks.size) { i -> landmarks[i].y },
         zs = FloatArray(landmarks.size) { i -> landmarks[i].z },
@@ -164,7 +167,7 @@ class FaceLandmarkFrame private constructor(
         trackerHeightPx: Int = this.trackerHeightPx,
         isFrontCameraMirrored: Boolean = this.isFrontCameraMirrored,
         landmarks: List<FaceLandmark> = this.landmarks,
-        facialTransformationMatrix: FloatArray? = this.facialTransformationMatrix,
+        facialTransformationMatrix: FloatArray? = this.rawFacialTransformationMatrix,
     ): FaceLandmarkFrame = FaceLandmarkFrame(
         frameId = frameId,
         timestampNs = timestampNs,
@@ -173,7 +176,7 @@ class FaceLandmarkFrame private constructor(
         trackerHeightPx = trackerHeightPx,
         isFrontCameraMirrored = isFrontCameraMirrored,
         landmarks = landmarks,
-        facialTransformationMatrix = facialTransformationMatrix,
+        facialTransformationMatrix = facialTransformationMatrix?.copyOf(),
     )
 
     override fun toString(): String =
@@ -222,7 +225,7 @@ class FaceLandmarkFrame private constructor(
                 trackerWidthPx = trackerWidthPx,
                 trackerHeightPx = trackerHeightPx,
                 isFrontCameraMirrored = isFrontCameraMirrored,
-                facialTransformationMatrix = facialTransformationMatrix,
+                rawFacialTransformationMatrix = facialTransformationMatrix?.copyOf(),
                 xs = xs,
                 ys = ys,
                 zs = zs,
@@ -321,31 +324,29 @@ data class EyeLandmarkDefinition(
     val irisCenter: Int,
     val irisRing: IntArray,
 ) {
-    val earPoints: IntArray
-        get() = intArrayOf(
-            outerCorner,
-            upperOuter,
-            upperInner,
-            innerCorner,
-            lowerInner,
-            lowerOuter,
-        )
+    val earPoints: IntArray = intArrayOf(
+        outerCorner,
+        upperOuter,
+        upperInner,
+        innerCorner,
+        lowerInner,
+        lowerOuter,
+    )
 
-    val requiredIndices: IntArray
-        get() = intArrayOf(
-            outerCorner,
-            innerCorner,
-            upperOuter,
-            upperInner,
-            lowerInner,
-            lowerOuter,
-            irisCenter,
-            *irisRing,
-        )
+    val requiredIndices: IntArray = intArrayOf(
+        outerCorner,
+        innerCorner,
+        upperOuter,
+        upperInner,
+        lowerInner,
+        lowerOuter,
+        irisCenter,
+        *irisRing,
+    )
 }
 
 object CanonicalEyes {
-    /** Anatomical left eye: image-right side for a typical mirrored selfie frame. */
+    /** Anatomical left eye: image-left side on a mirrored selfie preview, image-right after unmirroring. */
     val LEFT = EyeLandmarkDefinition(
         outerCorner = 263,
         innerCorner = 362,
@@ -357,7 +358,7 @@ object CanonicalEyes {
         irisRing = intArrayOf(474, 475, 476, 477),
     )
 
-    /** Anatomical right eye: image-left side for a typical mirrored selfie frame. */
+    /** Anatomical right eye: image-right side on a mirrored selfie preview, image-left after unmirroring. */
     val RIGHT = EyeLandmarkDefinition(
         outerCorner = 33,
         innerCorner = 133,

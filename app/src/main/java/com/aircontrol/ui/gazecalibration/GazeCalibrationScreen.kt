@@ -6,6 +6,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -13,8 +14,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -23,11 +29,16 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -38,18 +49,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aircontrol.R
-import com.aircontrol.ui.theme.ElectricBlue
-import com.aircontrol.ui.theme.ErrorRed
-import com.aircontrol.ui.theme.SuccessGreen
 
 /**
- * Full-screen 5-point gaze calibration.
+ * Full-screen 9-point gaze calibration.
  *
  * Shows one target dot at a time. The user fixates on it (a fixate delay gives
- * time to settle), then raw gaze is averaged per point. When all 5 are done an
- * affine transform is fitted and saved.
+ * time to settle), then raw gaze is averaged per point. When all 9 are done a
+ * personalized head-pose-aware model (or affine fallback) is fitted and saved.
  *
  * Errors are surfaced with an explicit "Retry" button (no auto-retry loop), and
  * eye tracking being disabled shows clear guidance instead of a confusing error.
@@ -61,6 +72,30 @@ fun GazeCalibrationScreen(
     viewModel: GazeCalibrationViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val reducedMotion by viewModel.reducedMotion.collectAsStateWithLifecycle()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var showClearConfirm by remember { mutableStateOf(false) }
+
+    // Refresh prerequisites on resume after an error, and pause collection on ON_PAUSE.
+    DisposableEffect(lifecycleOwner, state.error, state.isComplete, state.isCollecting) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    if (state.error != null && !state.isComplete && !state.isCollecting) {
+                        viewModel.refreshEyeTracking()
+                    }
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    if (state.isCollecting) {
+                        viewModel.pauseCollection()
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     // Auto-collect the next dot, but only AFTER the user's explicit Start
     // (Fix verified critical #5): no machine-paced surprise collection.
@@ -70,6 +105,69 @@ fun GazeCalibrationScreen(
         ) {
             viewModel.collectCurrentPoint()
         }
+    }
+
+    if (showClearConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirm = false },
+            title = { Text(stringResource(R.string.gaze_calibration_clear_title)) },
+            text = { Text(stringResource(R.string.gaze_calibration_clear_body)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showClearConfirm = false
+                    viewModel.clearCalibration()
+                }) {
+                    Text(stringResource(R.string.gaze_calibration_clear_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirm = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
+
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val successColor = MaterialTheme.colorScheme.secondary
+    val errorColor = MaterialTheme.colorScheme.error
+    val isActiveDotPhase = state.prerequisitesChecked && !state.isComplete && state.error == null && !state.awaitingStart
+
+    if (isActiveDotPhase) {
+        // Draw dots in full-screen coordinates so (nx, ny) matches CursorOverlay's screen space.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background),
+        ) {
+            CalibrationCanvas(
+                targets = GazeCalibrationViewModel.CALIBRATION_TARGET_POINTS,
+                pointIndex = state.currentPointIndex,
+                isCollecting = state.isCollecting,
+                reducedMotion = reducedMotion,
+            )
+            // Keep Back clear of top calibration dots and the top-center target (x=0.5, y=0.1).
+            TextButton(
+                onClick = onNavigateBack,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 12.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.72f),
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = stringResource(R.string.content_description_navigate_back),
+                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.72f),
+                    style = MaterialTheme.typography.labelLarge,
+                )
+            }
+        }
+        return
     }
 
     Scaffold(
@@ -95,11 +193,12 @@ fun GazeCalibrationScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(innerPadding)
+                .verticalScroll(rememberScrollState()),
             contentAlignment = Alignment.Center,
         ) {
             when {
-                !state.prerequisitesChecked -> CircularProgressIndicator(color = ElectricBlue)
+                !state.prerequisitesChecked -> CircularProgressIndicator(color = primaryColor)
                 state.isComplete -> {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -108,7 +207,7 @@ fun GazeCalibrationScreen(
                         Text(
                             text = stringResource(R.string.gaze_calibration_complete),
                             style = MaterialTheme.typography.headlineSmall,
-                            color = SuccessGreen,
+                            color = successColor,
                         )
                         // Fix (verified critical #5): tell the user how good
                         // the fit was instead of hiding p95 in the logs.
@@ -128,10 +227,12 @@ fun GazeCalibrationScreen(
                         Button(onClick = onNavigateBack) {
                             Text(stringResource(R.string.gaze_calibration_go_back))
                         }
-                    }
-                    LaunchedEffect(Unit) {
-                        kotlinx.coroutines.delay(2500)
-                        onNavigateBack()
+                        TextButton(
+                            onClick = { showClearConfirm = true },
+                            modifier = Modifier.padding(top = 8.dp),
+                        ) {
+                            Text(stringResource(R.string.gaze_calibration_clear))
+                        }
                     }
                 }
                 // Fix C4: every failure now says exactly what is wrong and what
@@ -145,7 +246,7 @@ fun GazeCalibrationScreen(
                             text = gazeErrorText(state.error),
                             style = MaterialTheme.typography.bodyLarge,
                             textAlign = TextAlign.Center,
-                            color = ErrorRed,
+                            color = errorColor,
                         )
                         val needsActionOutsideScreen = state.error in listOf(
                             GazeCalibrationError.EYE_TRACKING_DISABLED,
@@ -173,20 +274,20 @@ fun GazeCalibrationScreen(
                         ) {
                             Text(stringResource(R.string.gaze_calibration_restart))
                         }
+                        TextButton(
+                            onClick = { showClearConfirm = true },
+                            modifier = Modifier.padding(top = 4.dp),
+                        ) {
+                            Text(stringResource(R.string.gaze_calibration_clear))
+                        }
                     }
                 }
                 state.awaitingStart -> {
                     ReadyGate(
-                        pointIndex = 0,
+                        pointIndex = state.currentPointIndex,
                         totalPoints = state.totalPoints,
                         onStart = { viewModel.startCollection() },
-                    )
-                }
-                else -> {
-                    CalibrationCanvas(
-                        targets = GazeCalibrationViewModel.CALIBRATION_TARGET_POINTS,
-                        pointIndex = state.currentPointIndex,
-                        isCollecting = state.isCollecting,
+                        onResetSaved = { showClearConfirm = true },
                     )
                 }
             }
@@ -215,6 +316,7 @@ private fun ReadyGate(
     pointIndex: Int,
     totalPoints: Int,
     onStart: () -> Unit,
+    onResetSaved: () -> Unit,
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -233,9 +335,23 @@ private fun ReadyGate(
             textAlign = TextAlign.Center,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Spacer(modifier = Modifier.height(28.dp))
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(
+            text = stringResource(R.string.gaze_calibration_head_still_tip),
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.Center,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        Spacer(modifier = Modifier.height(24.dp))
         Button(onClick = onStart) {
             Text(stringResource(R.string.gaze_calibration_start_button))
+        }
+        TextButton(
+            onClick = onResetSaved,
+            modifier = Modifier.padding(top = 8.dp),
+        ) {
+            Text(stringResource(R.string.gaze_calibration_clear))
         }
     }
 }
@@ -245,17 +361,25 @@ private fun CalibrationCanvas(
     targets: List<Pair<Float, Float>>,
     pointIndex: Int,
     isCollecting: Boolean,
+    reducedMotion: Boolean = false,
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "calibrationPulse")
-    val pulseScale by infiniteTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = 1.45f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 800),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "pulseRing",
-    )
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val successColor = MaterialTheme.colorScheme.secondary
+    val pulseScale = if (reducedMotion || !isCollecting) {
+        1.15f
+    } else {
+        val infiniteTransition = rememberInfiniteTransition(label = "calibrationPulse")
+        val animatedPulseScale by infiniteTransition.animateFloat(
+            initialValue = 1f,
+            targetValue = 1.45f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 800),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "pulseRing",
+        )
+        animatedPulseScale
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -278,47 +402,56 @@ private fun CalibrationCanvas(
             // Prominently draw the single active fixation target
             if (pointIndex in offsets.indices) {
                 val activeOffset = offsets[pointIndex]
-                val baseRadius = 20.dp.toPx()
+                val outerRadius = 14.dp.toPx()
 
-                // Pulsing lock ring around active target
+                // Subtle pulsing outer lock ring
                 drawCircle(
-                    color = if (isCollecting) SuccessGreen.copy(alpha = 0.4f) else ElectricBlue.copy(alpha = 0.35f),
-                    radius = baseRadius * (if (isCollecting) pulseScale else 1.15f),
+                    color = if (isCollecting) successColor.copy(alpha = 0.35f) else primaryColor.copy(alpha = 0.30f),
+                    radius = outerRadius * pulseScale,
                     center = activeOffset,
-                    style = Stroke(width = 3.dp.toPx()),
+                    style = Stroke(width = 2.dp.toPx()),
                 )
 
-                // Outer bullseye circle
+                // Tight bullseye ring keeps the user's fovea anchored accurately
                 drawCircle(
-                    color = if (isCollecting) SuccessGreen else ElectricBlue,
-                    radius = baseRadius,
+                    color = if (isCollecting) successColor else primaryColor,
+                    radius = outerRadius,
                     center = activeOffset,
+                    style = Stroke(width = 2.5.dp.toPx()),
                 )
 
-                // High contrast white center pupil
+                // Pinpoint 6dp core dot (radius 3dp)
                 drawCircle(
-                    color = Color.White,
-                    radius = 6.dp.toPx(),
+                    color = if (isCollecting) successColor else primaryColor,
+                    radius = 3.dp.toPx(),
                     center = activeOffset,
                 )
             }
         }
 
-        Text(
-            text = if (isCollecting) {
-                stringResource(R.string.gaze_calibration_hold_still)
-            } else {
-                stringResource(
-                    R.string.gaze_calibration_look_at,
-                    pointIndex + 1,
-                    targets.size,
-                )
-            },
+        // Placed at ~70% height (midway between y=0.50 and y=0.90 target rows) on every screen size.
+        Column(
             modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = 32.dp),
-            style = MaterialTheme.typography.titleMedium,
-            color = if (isCollecting) SuccessGreen else MaterialTheme.colorScheme.onBackground,
-        )
+                .fillMaxSize()
+                .padding(horizontal = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Spacer(modifier = Modifier.weight(0.7f))
+            Text(
+                text = if (isCollecting) {
+                    stringResource(R.string.gaze_calibration_hold_still)
+                } else {
+                    stringResource(
+                        R.string.gaze_calibration_look_at,
+                        pointIndex + 1,
+                        targets.size,
+                    )
+                },
+                textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.titleMedium,
+                color = if (isCollecting) successColor else MaterialTheme.colorScheme.onBackground,
+            )
+            Spacer(modifier = Modifier.weight(0.3f))
+        }
     }
 }

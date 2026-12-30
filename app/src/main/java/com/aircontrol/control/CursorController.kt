@@ -47,8 +47,9 @@ class CursorControllerImpl @Inject constructor() : CursorController {
         val palmX = mcpX * 0.70f + wrist.x * 0.30f
         val palmY = mcpY * 0.70f + wrist.y * 0.30f
 
-        // Stable palm anchor with a modest index-tip contribution for natural
-        // pointing. All arithmetic stays primitive and allocation-free.
+        // Allocation-free palm anchor with a modest index-tip contribution for
+        // natural pointing (distinct from CursorAnchor.palm() used by the gesture
+        // engine's swipe/anchor math). Stays primitive and allocation-free.
         val indexTip = lm[8]
         val anchorX = (palmX * 0.80f + indexTip.x * INDEX_TIP_BLEND).takeIf(Float::isFinite)?.coerceIn(0f, 1f)
             ?: return
@@ -89,7 +90,7 @@ class CursorControllerImpl @Inject constructor() : CursorController {
     }
 
     override fun show() {
-        _cursorState.update { it.copy(isVisible = true, isPressed = false) }
+        _cursorState.update { it.copy(isVisible = true) }
     }
 
     override fun hide() {
@@ -105,8 +106,10 @@ class CursorControllerImpl @Inject constructor() : CursorController {
             clearPinClick()
             return
         }
-        val packed = (java.lang.Float.floatToRawIntBits(x.coerceIn(0f, 1f)).toLong() shl 32) or
-            (java.lang.Float.floatToRawIntBits(y.coerceIn(0f, 1f)).toLong() and 0xffffffffL)
+        val nx = x.coerceIn(0f, 1f).let { if (it == 0f) 0f else it }
+        val ny = y.coerceIn(0f, 1f).let { if (it == 0f) 0f else it }
+        val packed = (java.lang.Float.floatToRawIntBits(nx).toLong() shl 32) or
+            (java.lang.Float.floatToRawIntBits(ny).toLong() and 0xffffffffL)
         pinnedPacked.set(packed)
     }
 

@@ -509,4 +509,17 @@ class ActionDispatcherTest {
         assertTrue("Negative Y coerced to >= 0", resultNeg >= 0f)
         assertTrue("Over Y coerced to <= height", resultOver <= screenHeight.toFloat())
     }
+
+    @Test
+    fun `cursorGain zero still reaches full screen edges`() {
+        ActionDispatcher.setCursorMapping(cursorGainPercent = 0, sitBackMode = false)
+        try {
+            assertEquals(0f, ActionDispatcher.normalizeToScreenX(0f, 1080), 0.5f)
+            assertEquals(1080f, ActionDispatcher.normalizeToScreenX(1f, 1080), 0.5f)
+            assertEquals(0f, ActionDispatcher.normalizeToScreenY(0f, 2400), 0.5f)
+            assertEquals(2400f, ActionDispatcher.normalizeToScreenY(1f, 2400), 0.5f)
+        } finally {
+            ActionDispatcher.setCursorMapping(cursorGainPercent = 50, sitBackMode = false)
+        }
+    }
 }

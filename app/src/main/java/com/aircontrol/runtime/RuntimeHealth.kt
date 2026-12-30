@@ -3,6 +3,7 @@ package com.aircontrol.runtime
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 /** Single source of truth for end-to-end AirControl readiness. */
 object RuntimeHealth {
@@ -23,34 +24,44 @@ object RuntimeHealth {
     val state: StateFlow<Snapshot> = _state.asStateFlow()
 
     fun update(
-        trackingRequested: Boolean = _state.value.trackingRequested,
-        accessibilityConnected: Boolean = _state.value.accessibilityConnected,
-        cameraRunning: Boolean = _state.value.cameraRunning,
-        cameraPaused: Boolean = _state.value.cameraPaused,
-        handTrackerReady: Boolean = _state.value.handTrackerReady,
-        freshFrames: Boolean = _state.value.freshFrames,
-        reason: String? = _state.value.reason,
+        trackingRequested: Boolean? = null,
+        accessibilityConnected: Boolean? = null,
+        cameraRunning: Boolean? = null,
+        cameraPaused: Boolean? = null,
+        handTrackerReady: Boolean? = null,
+        freshFrames: Boolean? = null,
+        reason: String? = null,
+        clearReason: Boolean = false,
         readiness: RuntimeReadiness? = null,
     ) {
-        val nextReadiness = readiness ?: derive(
-            trackingRequested,
-            accessibilityConnected,
-            cameraRunning,
-            cameraPaused,
-            handTrackerReady,
-            freshFrames,
-            reason,
-        )
-        _state.value = Snapshot(
-            nextReadiness,
-            trackingRequested,
-            accessibilityConnected,
-            cameraRunning,
-            cameraPaused,
-            handTrackerReady,
-            freshFrames,
-            reason,
-        )
+        _state.update { prev ->
+            val nextTracking = trackingRequested ?: prev.trackingRequested
+            val nextA11y = accessibilityConnected ?: prev.accessibilityConnected
+            val nextRunning = cameraRunning ?: prev.cameraRunning
+            val nextPaused = cameraPaused ?: prev.cameraPaused
+            val nextTrackerReady = handTrackerReady ?: prev.handTrackerReady
+            val nextFresh = freshFrames ?: prev.freshFrames
+            val nextReason = if (clearReason) null else (reason ?: prev.reason)
+            val nextReadiness = readiness ?: derive(
+                nextTracking,
+                nextA11y,
+                nextRunning,
+                nextPaused,
+                nextTrackerReady,
+                nextFresh,
+                nextReason,
+            )
+            Snapshot(
+                nextReadiness,
+                nextTracking,
+                nextA11y,
+                nextRunning,
+                nextPaused,
+                nextTrackerReady,
+                nextFresh,
+                nextReason,
+            )
+        }
     }
 
     fun reset() {

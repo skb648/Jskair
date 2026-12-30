@@ -1,6 +1,7 @@
 package com.aircontrol.ui.navigation
 
 import androidx.compose.runtime.Composable
+import androidx.lifecycle.Lifecycle
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -15,6 +16,9 @@ import com.aircontrol.ui.gesturemap.GestureMapScreen
 import com.aircontrol.ui.home.HomeScreen
 import com.aircontrol.ui.onboarding.OnboardingScreen
 import com.aircontrol.ui.settings.SettingsScreen
+
+private fun NavHostController.isCurrentEntryResumed(): Boolean =
+    currentBackStackEntry?.lifecycle?.currentState == Lifecycle.State.RESUMED
 
 @Composable
 fun AirControlNavHost(
@@ -33,6 +37,7 @@ fun AirControlNavHost(
             val onboardingContext = androidx.compose.ui.platform.LocalContext.current
             OnboardingScreen(
                 onGetStarted = {
+                    if (!navController.isCurrentEntryResumed()) return@OnboardingScreen
                     // Fix (verified critical #3): in "Re-run setup" Home stays on
                     // the back stack — pop to it; first launch has nothing to
                     // pop, so navigate to Home and drop Onboarding.
@@ -43,6 +48,7 @@ fun AirControlNavHost(
                     }
                 },
                 onBack = {
+                    if (!navController.isCurrentEntryResumed()) return@OnboardingScreen
                     if (!navController.popBackStack()) {
                         // First run with an empty stack: normal back = leave app.
                         runCatching {
@@ -75,16 +81,30 @@ fun AirControlNavHost(
                 onNavigateToCustomGesture = {
                     navController.navigate(AirControlRoute.CustomGesture.route)
                 },
+                onNavigateToGazeCalibration = {
+                    navController.navigate(AirControlRoute.GazeCalibration.route)
+                },
             )
         }
         composable(AirControlRoute.GestureMap.route) {
             GestureMapScreen(
-                onNavigateBack = { navController.popBackStack() },
+                onNavigateBack = {
+                    if (navController.isCurrentEntryResumed()) {
+                        navController.popBackStack()
+                    }
+                },
             )
         }
         composable(AirControlRoute.Settings.route) {
             SettingsScreen(
-                onNavigateBack = { navController.popBackStack() },
+                onNavigateBack = {
+                    if (!navController.isCurrentEntryResumed()) return@SettingsScreen
+                    if (!navController.popBackStack()) {
+                        navController.navigate(AirControlRoute.Home.route) {
+                            popUpTo(AirControlRoute.Settings.route) { inclusive = true }
+                        }
+                    }
+                },
                 onNavigateToGazeCalibration = {
                     navController.navigate(AirControlRoute.GazeCalibration.route)
                 },
@@ -92,22 +112,38 @@ fun AirControlNavHost(
         }
         composable(AirControlRoute.GazeCalibration.route) {
             GazeCalibrationScreen(
-                onNavigateBack = { navController.popBackStack() },
+                onNavigateBack = {
+                    if (navController.isCurrentEntryResumed()) {
+                        navController.popBackStack()
+                    }
+                },
             )
         }
         composable(AirControlRoute.Calibration.route) {
             CalibrationScreen(
-                onNavigateBack = { navController.popBackStack() },
+                onNavigateBack = {
+                    if (navController.isCurrentEntryResumed()) {
+                        navController.popBackStack()
+                    }
+                },
             )
         }
         composable(AirControlRoute.Debug.route) {
             DebugScreen(
-                onNavigateBack = { navController.popBackStack() },
+                onNavigateBack = {
+                    if (navController.isCurrentEntryResumed()) {
+                        navController.popBackStack()
+                    }
+                },
             )
         }
         composable(AirControlRoute.CustomGesture.route) {
             CustomGestureScreen(
-                onNavigateBack = { navController.popBackStack() },
+                onNavigateBack = {
+                    if (navController.isCurrentEntryResumed()) {
+                        navController.popBackStack()
+                    }
+                },
             )
         }
     }

@@ -250,12 +250,12 @@ class DynamicGestureDetectorTest {
         detector.process(handAtWristPosition(0.5f, 0.5f, 1100L))
         detector.process(handAtWristPosition(0.5f, 0.5f, 1200L))
 
-        // Process a frame at 2000ms — samples from 1000L should be pruned
-        detector.process(handAtWristPosition(0.5f, 0.5f, 2000L))
-
-        // Window should only contain recent samples
-        // The exact size depends on internal implementation, but old samples should be gone
-        // We can verify indirectly by checking that a swipe starting from old position is not detected
+        // Process a frame at 2000ms — samples from 1000..1200ms should be pruned,
+        // so jumping far right must not stitch with the old position into a swipe.
+        val result = detector.process(handAtWristPosition(0.9f, 0.5f, 2000L))
+        assertFalse("pruned samples must not stitch into a swipe", result.detected)
+        val followUp = detector.process(handAtWristPosition(0.9f, 0.5f, 2040L))
+        assertFalse("no swipe should fire from stale pre-window samples", followUp.detected)
     }
 
     @Test
@@ -360,8 +360,16 @@ class DynamicGestureDetectorTest {
                 break
             }
         }
-        // With very low sensitivity, even moderate swipes may not be detected
-        // This is expected behavior — low sensitivity = higher thresholds
+        assertTrue(
+            "low sensitivity must require a higher swipe candidate score than high sensitivity",
+            lowSensConfig.scaledSwipeCandidateScore() >
+                GestureEngineConfig(sensitivity = 100).scaledSwipeCandidateScore(),
+        )
+        assertTrue(
+            "low sensitivity must require a higher swipe commit score than high sensitivity",
+            lowSensConfig.scaledSwipeCommitScore() >
+                GestureEngineConfig(sensitivity = 100).scaledSwipeCommitScore(),
+        )
     }
 
     // ========== Peak velocity computation ==========

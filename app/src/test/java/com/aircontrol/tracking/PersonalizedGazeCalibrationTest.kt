@@ -24,7 +24,7 @@ class PersonalizedGazeCalibrationTest {
         assertEquals("head_yaw_deg", GazeCalibrationFeatureSchema.NAMES[17])
     }
 
-    @Test fun featureSchemaVersionIsStable() = assertEquals(1, GazeCalibrationFeatureSchema.VERSION)
+    @Test fun featureSchemaVersionIsStable() = assertEquals(2, GazeCalibrationFeatureSchema.VERSION)
 
     @Test fun validSampleCreation() {
         val vector = GazeCalibrationFeatureVectorBuilder.from(normalizedFixture())
@@ -80,7 +80,7 @@ class PersonalizedGazeCalibrationTest {
         val size = QuadraticPolynomialFeatures.size(GazeCalibrationFeatureSchema.DIMENSION)
         assertFails {
             PersonalizedGazeCalibrationModel(
-                1, 1, PersonalizedGazeCalibrationModel.MODEL_TYPE, 0.1, "sig-v1",
+                1, GazeCalibrationFeatureSchema.VERSION, PersonalizedGazeCalibrationModel.MODEL_TYPE, 0.1, "sig-v1",
                 Standardization(DoubleArray(23), DoubleArray(23) { 1.0 }),
                 DoubleArray(size) { if (it == 2) Double.NaN else 0.0 }, DoubleArray(size), metrics(), metrics(), createdAtMs = 1L,
             )
@@ -193,7 +193,7 @@ class PersonalizedGazeCalibrationTest {
 
     private fun calibrationModelFixture(): PersonalizedGazeCalibrationModel {
         val size = QuadraticPolynomialFeatures.size(GazeCalibrationFeatureSchema.DIMENSION)
-        return PersonalizedGazeCalibrationModel(1, 1, PersonalizedGazeCalibrationModel.MODEL_TYPE, 0.1, "sig-v1",
+        return PersonalizedGazeCalibrationModel(1, GazeCalibrationFeatureSchema.VERSION, PersonalizedGazeCalibrationModel.MODEL_TYPE, 0.1, "sig-v1",
             Standardization(DoubleArray(23), DoubleArray(23) { 1.0 }), DoubleArray(size), DoubleArray(size), metrics(), metrics(), 1920, 1080, 1L)
     }
 

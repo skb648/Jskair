@@ -79,20 +79,26 @@ fun CoroutineScope.launchGuarded(
 ): Job = launch(CrashGuard.handler) {
     var attempt = 0
     while (isActive) {
+        val startedAtNs = System.nanoTime()
         try {
             block()
             return@launch
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
-        } catch (e: Throwable) {
+        } catch (e: Exception) {
             CrashGuard.report(context, e)
             if (!restart) return@launch
+            if (System.nanoTime() - startedAtNs >= HEALTHY_UPTIME_NS) {
+                attempt = 0
+            }
             attempt++
             if (attempt > MAX_RESTARTS) {
                 CrashGuard.noteGiveUp(context, e, attempt)
                 return@launch
             }
-            delay(RESTART_BASE_MS shl (attempt - 1))
+            val shift = (attempt - 1).coerceAtMost(5)
+            val delayMs = (RESTART_BASE_MS shl shift).coerceAtMost(MAX_RESTART_DELAY_MS)
+            delay(delayMs)
         }
     }
 }
@@ -112,13 +118,13 @@ suspend fun <T> Flow<T>.collectGuarded(
                 action(value)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
-            } catch (e: Throwable) {
+            } catch (e: Exception) {
                 CrashGuard.report("$context (emission)", e)
             }
         }
     } catch (e: kotlinx.coroutines.CancellationException) {
         throw e
-    } catch (e: Throwable) {
+    } catch (e: Exception) {
         CrashGuard.report("$context (flow)", e)
     }
 }
@@ -126,3 +132,5 @@ suspend fun <T> Flow<T>.collectGuarded(
 private const val RECENT_LIMIT = 8
 private const val MAX_RESTARTS = 6
 private const val RESTART_BASE_MS = 1_000L
+private const val MAX_RESTART_DELAY_MS = 30_000L
+private const val HEALTHY_UPTIME_NS = 60_000_000_000L

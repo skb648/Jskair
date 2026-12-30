@@ -42,7 +42,8 @@ class CursorOverlay(
 ) {
 
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-    private val density = context.resources.displayMetrics.density
+    private val density: Float
+        get() = context.resources.displayMetrics.density
 
     private var containerView: FrameLayout? = null
     private var cursorView: CursorDotView? = null
@@ -62,6 +63,8 @@ class CursorOverlay(
     private var hasInitialized = false
     private var vsyncRunning = false
     private var lastFrameNanos = 0L
+    private var velocityX = 0f
+    private var velocityY = 0f
 
     /**
      * Notified with the APPLIED logical position (screen px) on position updates.
@@ -78,6 +81,20 @@ class CursorOverlay(
     private val hideDelayMs = 180L
     private var reducedMotion = false
     private var directVsyncSnap = false
+    private var eyeMode = false
+    private var initialDtSec = computeInitialDtSec()
+
+    private fun computeInitialDtSec(): Float {
+        val hz = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                context.display?.refreshRate
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay?.refreshRate
+            }
+        }.getOrNull()?.takeIf { it.isFinite() && it >= 30f } ?: 60f
+        return (1f / hz.coerceIn(30f, 240f)).coerceIn(0.004f, 0.034f)
+    }
 
     private val frameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
@@ -88,26 +105,35 @@ class CursorOverlay(
             val dtSec = if (lastFrameNanos > 0L) {
                 ((frameTimeNanos - lastFrameNanos) * 1e-9f).coerceIn(0.001f, 0.050f)
             } else {
-                0.008f
+                initialDtSec
             }
             lastFrameNanos = frameTimeNanos
 
             val dx = currentScreenX - renderedScreenX
             val dy = currentScreenY - renderedScreenY
 
-            if (reducedMotion || directVsyncSnap || (abs(dx) < SETTLE_EPSILON_PX && abs(dy) < SETTLE_EPSILON_PX)) {
+            if (reducedMotion || directVsyncSnap ||
+                (abs(dx) < SETTLE_EPSILON_PX && abs(dy) < SETTLE_EPSILON_PX &&
+                    abs(velocityX) < SETTLE_VELOCITY_PX_S && abs(velocityY) < SETTLE_VELOCITY_PX_S)
+            ) {
                 renderedScreenX = currentScreenX
                 renderedScreenY = currentScreenY
+                velocityX = 0f
+                velocityY = 0f
                 applyTranslation(renderedScreenX, renderedScreenY)
                 vsyncRunning = false
                 lastFrameNanos = 0L
                 return
             }
 
-            // Exponential frame-rate-independent smoothing (tau ≈ 18ms -> crisp 120Hz glide)
-            val alpha = 1f - exp(-dtSec * INTERP_SPEED)
-            renderedScreenX += dx * alpha
-            renderedScreenY += dy * alpha
+            // Analytical critically-damped spring: silky 60/90/120 Hz glide, zero overshoot,
+            // unconditionally stable across frame-time spikes.
+            val stepX = stepCriticallyDampedSpring(renderedScreenX, velocityX, currentScreenX, SPRING_OMEGA, dtSec)
+            val stepY = stepCriticallyDampedSpring(renderedScreenY, velocityY, currentScreenY, SPRING_OMEGA, dtSec)
+            renderedScreenX = stepX.first
+            velocityX = stepX.second
+            renderedScreenY = stepY.first
+            velocityY = stepY.second
             applyTranslation(renderedScreenX, renderedScreenY)
 
             Choreographer.getInstance().postFrameCallback(this)
@@ -116,6 +142,21 @@ class CursorOverlay(
 
     fun setArmed(armed: Boolean) {
         cursorView?.isArmed = armed
+        if (armed) cursorView?.setArmingProgress(0f)
+    }
+
+    fun setArmingProgress(progress: Float) {
+        cursorView?.setArmingProgress(progress)
+    }
+
+    fun flashSwipe(direction: com.aircontrol.gesture.model.SwipeDirection) {
+        val angle = when (direction) {
+            com.aircontrol.gesture.model.SwipeDirection.RIGHT -> 0f
+            com.aircontrol.gesture.model.SwipeDirection.DOWN -> 90f
+            com.aircontrol.gesture.model.SwipeDirection.LEFT -> 180f
+            com.aircontrol.gesture.model.SwipeDirection.UP -> -90f
+        }
+        cursorView?.flashSwipe(angle)
     }
 
     fun setDragging(dragging: Boolean) {
@@ -139,6 +180,8 @@ class CursorOverlay(
         screenH: Int,
         directMapping: Boolean = false,
     ) {
+        if (!normX.isFinite() || !normY.isFinite()) return
+
         if (!isAdded) {
             addView()
             if (!isAdded) return
@@ -170,6 +213,9 @@ class CursorOverlay(
             renderedScreenY = currentScreenY
             applyTranslation(renderedScreenX, renderedScreenY)
         } else if (reducedMotion || directVsyncSnap) {
+            stopVsyncLoop()
+            velocityX = 0f
+            velocityY = 0f
             renderedScreenX = currentScreenX
             renderedScreenY = currentScreenY
             applyTranslation(renderedScreenX, renderedScreenY)
@@ -189,6 +235,7 @@ class CursorOverlay(
     fun show() {
         if (!isAdded) {
             addView()
+            if (!isAdded) return
         }
         when (visibilityMachine.onShowRequest()) {
             CursorVisibilityAction.START_FADE_IN -> {
@@ -215,6 +262,9 @@ class CursorOverlay(
 
     fun hide() {
         stopVsyncLoop()
+        velocityX = 0f
+        velocityY = 0f
+        hasInitialized = false
         if (visibilityMachine.onHideRequest() == CursorVisibilityAction.START_FADE_OUT) {
             animateAlpha(0f, hideDelayMs) {
                 if (visibilityMachine.onFadeOutCompleted() == CursorVisibilityAction.MAKE_INVISIBLE) {
@@ -230,6 +280,14 @@ class CursorOverlay(
         if (width <= 0 || height <= 0) return
         screenWidth = width
         screenHeight = height
+        initialDtSec = computeInitialDtSec()
+        if (hasInitialized) {
+            currentScreenX = CursorGeometry.clampToScreen(currentScreenX, screenWidth)
+            currentScreenY = CursorGeometry.clampToScreen(currentScreenY, screenHeight)
+            renderedScreenX = CursorGeometry.clampToScreen(renderedScreenX, screenWidth)
+            renderedScreenY = CursorGeometry.clampToScreen(renderedScreenY, screenHeight)
+            applyTranslation(renderedScreenX, renderedScreenY)
+        }
     }
 
     fun pulse() {
@@ -265,12 +323,18 @@ class CursorOverlay(
         directVsyncSnap = direct
     }
 
+    fun setEyeMode(active: Boolean) {
+        if (eyeMode == active) return
+        eyeMode = active
+        cursorView?.isEyeMode = active
+    }
+
     fun remove() {
         visibilityMachine.onRemoved()
         stopVsyncLoop()
         cancelViewAnimation()
         try {
-            containerView?.let { windowManager.removeView(it) }
+            containerView?.let { windowManager.removeViewImmediate(it) }
         } catch (_: Exception) {
             // View not attached
         }
@@ -279,6 +343,8 @@ class CursorOverlay(
         isAdded = false
         isVisible = false
         hasInitialized = false
+        velocityX = 0f
+        velocityY = 0f
     }
 
     // ========== Private implementation ==========
@@ -289,12 +355,15 @@ class CursorOverlay(
 
         val dot = CursorDotView(context, density).apply {
             icon = this@CursorOverlay.icon
+            isEyeMode = this@CursorOverlay.eyeMode
             setReducedMotion(reducedMotion)
         }
         val size = CursorGeometry.viewSizePx(density)
         val container = FrameLayout(context).apply {
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
             clipChildren = false
             clipToPadding = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             addView(dot, FrameLayout.LayoutParams(size, size))
         }
 
@@ -310,14 +379,8 @@ class CursorOverlay(
         }
     }
 
+    @SuppressLint("RtlHardcoded")
     private fun createLayoutParams(): WindowManager.LayoutParams {
-        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
-        } else {
-            @Suppress("DEPRECATION")
-            WindowManager.LayoutParams.TYPE_SYSTEM_ALERT
-        }
-
         val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
@@ -327,11 +390,11 @@ class CursorOverlay(
         return WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
-            type,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             flags,
             PixelFormat.TRANSLUCENT,
         ).apply {
-            gravity = Gravity.TOP or Gravity.START
+            gravity = Gravity.TOP or Gravity.LEFT
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 layoutInDisplayCutoutMode =
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
@@ -385,7 +448,24 @@ class CursorOverlay(
     }
 
     companion object {
-        private const val SETTLE_EPSILON_PX = 0.15f
-        private const val INTERP_SPEED = 95f
+        private const val SETTLE_EPSILON_PX = 0.25f
+        private const val SETTLE_VELOCITY_PX_S = 12f
+        // Natural angular frequency (rad/s) for critically-damped glide (~50ms to 95%, zero overshoot).
+        private const val SPRING_OMEGA = 95f
+
+        internal fun stepCriticallyDampedSpring(
+            current: Float,
+            velocity: Float,
+            target: Float,
+            omega: Float,
+            dtSec: Float,
+        ): Pair<Float, Float> {
+            val expTerm = exp(-omega * dtSec)
+            val disp = current - target
+            val temp = (velocity + omega * disp) * dtSec
+            val nextVel = (velocity - omega * temp) * expTerm
+            val nextPos = target + (disp + temp) * expTerm
+            return nextPos to nextVel
+        }
     }
 }

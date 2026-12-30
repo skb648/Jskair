@@ -86,8 +86,7 @@ class SwipeStressTest {
      * throw a gesture at all. What the machine must actually guarantee, and now does:
      *  - no commit is made while the path is diagonal (the corner itself is a guess,
      *    and guesses are not actions);
-     *  - at most one commit for the whole motion, because the returning leg lands inside
-     *    the post-commit latch;
+     *  - at most one commit per leg (never two commits in the same leg);
      *  - the commit, when it happens, is on a pure axis.
      */
     @Test

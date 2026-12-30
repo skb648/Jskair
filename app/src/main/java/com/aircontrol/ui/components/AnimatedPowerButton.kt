@@ -24,19 +24,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.aircontrol.ui.theme.ElectricBlue
-import com.aircontrol.ui.theme.ElectricBlueVariant
-import com.aircontrol.ui.theme.ErrorRed
-import com.aircontrol.ui.theme.SuccessGreen
-import com.aircontrol.ui.theme.TextSecondary
-import com.aircontrol.ui.theme.WarningOrange
+import com.aircontrol.R
 
 /**
  * Animated power button with a rotating gradient ring when active.
@@ -53,37 +50,43 @@ fun AnimatedPowerButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     size: Dp = 120.dp,
-    contentDescription: String = "Power toggle",
+    contentDescription: String = stringResource(R.string.power_toggle_default_cd),
+    reducedMotion: Boolean = false,
 ) {
-    val shouldRotate = isActive && !isPaused
-
-    val infiniteTransition = rememberInfiniteTransition(label = "power_rotation")
-
-    // Fix: always invoke animateFloat unconditionally (rules-of-hooks). The value
-    // is only *used* inside `if (shouldRotate)` below, so no behavioral change.
-    // The previous conditional `if (...) animateFloat(...) else remember { ... }`
-    // violated Compose's rules-of-hooks and crashed at runtime when `shouldRotate`
-    // toggled between compositions.
-    val rotation by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "power_ring_rotation",
-    )
+    val shouldRotate = isActive && !isPaused && !reducedMotion
+    val rotation = if (shouldRotate) {
+        val infiniteTransition = rememberInfiniteTransition(label = "power_rotation")
+        val value by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "power_ring_rotation",
+        )
+        value
+    } else {
+        0f
+    }
 
     val ringColor = when {
-        isActive && !isPaused -> SuccessGreen
-        isPaused -> WarningOrange
-        else -> ErrorRed
+        isActive && !isPaused -> MaterialTheme.colorScheme.secondary
+        isPaused -> MaterialTheme.colorScheme.tertiary
+        else -> MaterialTheme.colorScheme.error
     }
 
     val secondaryColor = when {
-        isActive && !isPaused -> ElectricBlue
-        isPaused -> WarningOrange.copy(alpha = 0.5f)
-        else -> ErrorRed.copy(alpha = 0.3f)
+        isActive && !isPaused -> MaterialTheme.colorScheme.primary
+        isPaused -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f)
+        else -> MaterialTheme.colorScheme.error.copy(alpha = 0.3f)
+    }
+
+    val inactiveIconColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val stateLabel = when {
+        isActive && !isPaused -> stringResource(R.string.power_state_active)
+        isPaused -> stringResource(R.string.power_state_paused)
+        else -> stringResource(R.string.power_state_off)
     }
 
     Box(
@@ -91,11 +94,8 @@ fun AnimatedPowerButton(
             .size(size)
             .semantics {
                 this.contentDescription = contentDescription
-                this.stateDescription = when {
-                    isActive && !isPaused -> "Active"
-                    isPaused -> "Paused"
-                    else -> "Off"
-                }
+                this.stateDescription = stateLabel
+                this.toggleableState = if (isActive && !isPaused) ToggleableState.On else ToggleableState.Off
             }
             .clickable(
                 role = Role.Switch,
@@ -105,14 +105,12 @@ fun AnimatedPowerButton(
     ) {
         // Rotating gradient ring
         Canvas(modifier = Modifier.size(size)) {
-            val strokeWidth = size.toPx() * 0.08f
-            val arcSize = Size(
-                size.toPx() - strokeWidth,
-                size.toPx() - strokeWidth,
-            )
-            val topLeft = Offset(strokeWidth / 2f, strokeWidth / 2f)
+            val d = this.size.minDimension
+            val strokeWidth = d * 0.08f
+            val arcSize = Size(d - strokeWidth, d - strokeWidth)
+            val topLeft = Offset((this.size.width - arcSize.width) / 2f, (this.size.height - arcSize.height) / 2f)
 
-            if (shouldRotate) {
+            if (isActive && !isPaused) {
                 rotate(rotation) {
                     drawArc(
                         brush = Brush.sweepGradient(
@@ -134,15 +132,17 @@ fun AnimatedPowerButton(
                 }
 
                 // Glow effect
-                drawArc(
-                    color = ringColor.copy(alpha = 0.15f),
-                    startAngle = 0f,
-                    sweepAngle = 360f,
-                    useCenter = false,
-                    topLeft = topLeft,
-                    size = arcSize,
-                    style = Stroke(width = strokeWidth * 2.5f, cap = StrokeCap.Round),
-                )
+                if (!reducedMotion) {
+                    drawArc(
+                        color = ringColor.copy(alpha = 0.15f),
+                        startAngle = 0f,
+                        sweepAngle = 360f,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = Stroke(width = strokeWidth * 2.5f, cap = StrokeCap.Round),
+                    )
+                }
             } else {
                 // Static ring when off or paused
                 drawArc(
@@ -157,29 +157,31 @@ fun AnimatedPowerButton(
             }
         }
 
-        // Power icon in center
+        // Power icon in center (IEC 60417: gap centered at 12 o'clock around the stem)
         Canvas(modifier = Modifier.size(size * 0.4f)) {
-            val iconSize = size.toPx() * 0.2f
-            val iconColor = if (isActive) ringColor else TextSecondary
+            val d = this.size.minDimension
+            val stroke = d * 0.10f
+            val iconSize = (d - stroke) * 0.46f
+            val iconColor = if (isActive) ringColor else inactiveIconColor
 
-            // Vertical line at top
+            // Vertical stem at 12 o'clock
             drawLine(
                 color = iconColor,
                 start = Offset(center.x, center.y - iconSize),
                 end = Offset(center.x, center.y - iconSize * 0.2f),
-                strokeWidth = size.toPx() * 0.04f,
+                strokeWidth = stroke,
                 cap = StrokeCap.Round,
             )
 
-            // Arc
+            // Sweep -45° -> +225° so the 90° opening stays at 12 o'clock (-90°)
             drawArc(
                 color = iconColor,
-                startAngle = -135f,
+                startAngle = -45f,
                 sweepAngle = 270f,
                 useCenter = false,
                 topLeft = Offset(center.x - iconSize, center.y - iconSize),
-                size = Size(iconSize * 2, iconSize * 2),
-                style = Stroke(width = size.toPx() * 0.04f, cap = StrokeCap.Round),
+                size = Size(iconSize * 2f, iconSize * 2f),
+                style = Stroke(width = stroke, cap = StrokeCap.Round),
             )
         }
     }

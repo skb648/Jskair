@@ -18,6 +18,8 @@ class AdaptiveFpsController(
     private val scanFps: Int = SCAN_FPS,
     private val noHandTimeoutMs: Long = 5000L,
 ) {
+    private val stateLock = Any()
+
     @Volatile
     private var configuredFps: Int = coerceToSupportedFps(configuredFps)
 
@@ -40,68 +42,100 @@ class AdaptiveFpsController(
         get() = ceil(1000.0 / _currentFps.value.coerceAtLeast(1)).toLong().coerceAtLeast(1L)
 
     fun onHandDetected(timestampMs: Long) {
-        val wasInScanMode = _currentFps.value != configuredFps
-        isHandPresent = true
-        _isHandDetected.value = true
-        downgradeJob.getAndSet(null)?.cancel()
-        if (wasInScanMode) {
-            _currentFps.value = configuredFps
-            Timber.d("Hand detected at %d - restoring full FPS: %d", timestampMs, configuredFps)
+        val restoredFps: Int?
+        synchronized(stateLock) {
+            val wasInScanMode = _currentFps.value != configuredFps
+            isHandPresent = true
+            _isHandDetected.value = true
+            downgradeJob.getAndSet(null)?.cancel()
+            restoredFps = if (wasInScanMode) {
+                _currentFps.value = configuredFps
+                configuredFps
+            } else null
+        }
+        if (restoredFps != null) {
+            Timber.d("Hand detected at %d - restoring full FPS: %d", timestampMs, restoredFps)
         }
     }
 
     fun onFaceDetected(timestampMs: Long) {
-        val wasInScanMode = _currentFps.value != configuredFps
-        isFacePresent = true
-        downgradeJob.getAndSet(null)?.cancel()
-        if (wasInScanMode) {
-            _currentFps.value = configuredFps
-            Timber.d("Face detected at %d - restoring full FPS: %d", timestampMs, configuredFps)
+        val restoredFps: Int?
+        synchronized(stateLock) {
+            val wasInScanMode = _currentFps.value != configuredFps
+            isFacePresent = true
+            downgradeJob.getAndSet(null)?.cancel()
+            restoredFps = if (wasInScanMode) {
+                _currentFps.value = configuredFps
+                configuredFps
+            } else null
+        }
+        if (restoredFps != null) {
+            Timber.d("Face detected at %d - restoring full FPS: %d", timestampMs, restoredFps)
         }
     }
 
     fun onHandLost(timestampMs: Long) {
-        isHandPresent = false
-        _isHandDetected.value = false
-        scheduleDowngrade(timestampMs)
+        synchronized(stateLock) {
+            isHandPresent = false
+            _isHandDetected.value = false
+            scheduleDowngradeLocked(timestampMs)
+        }
     }
 
     fun onFaceLost(timestampMs: Long) {
-        isFacePresent = false
-        scheduleDowngrade(timestampMs)
+        synchronized(stateLock) {
+            isFacePresent = false
+            scheduleDowngradeLocked(timestampMs)
+        }
     }
 
-    private fun scheduleDowngrade(timestampMs: Long) {
+    private fun scheduleDowngradeLocked(timestampMs: Long) {
         if (isUserPresent || downgradeJob.get() != null) return
-        downgradeJob.set(scope.launch {
+        val holder = AtomicReference<Job?>(null)
+        val launched = scope.launch {
             delay(noHandTimeoutMs)
-            downgradeJob.set(null)
-            if (isUserPresent) return@launch
-            val idleFps = minOf(coerceToSupportedFps(scanFps), configuredFps)
-            _currentFps.value = idleFps
-            Timber.d(
-                "No user interaction since %d for %d ms - dropping to scan FPS: %d",
-                timestampMs,
-                noHandTimeoutMs,
-                idleFps,
-            )
-        })
+            val self = holder.get()
+            val idleFps: Int? = synchronized(stateLock) {
+                if (self != null) downgradeJob.compareAndSet(self, null)
+                if (isUserPresent) return@synchronized null
+                val target = minOf(coerceToSupportedFps(scanFps), configuredFps)
+                _currentFps.value = target
+                target
+            }
+            if (idleFps != null) {
+                Timber.d(
+                    "No user interaction since %d for %d ms - dropping to scan FPS: %d",
+                    timestampMs,
+                    noHandTimeoutMs,
+                    idleFps,
+                )
+            }
+        }
+        holder.set(launched)
+        if (!downgradeJob.compareAndSet(null, launched)) {
+            launched.cancel()
+        }
     }
 
     fun reset() {
-        downgradeJob.getAndSet(null)?.cancel()
-        _currentFps.value = configuredFps
-        isHandPresent = false
-        isFacePresent = false
-        _isHandDetected.value = false
+        synchronized(stateLock) {
+            downgradeJob.getAndSet(null)?.cancel()
+            _currentFps.value = configuredFps
+            isHandPresent = false
+            isFacePresent = false
+            _isHandDetected.value = false
+        }
     }
 
     fun updateConfiguredFps(fps: Int) {
-        val oldConfiguredFps = configuredFps
-        val validFps = coerceToSupportedFps(fps)
-        configuredFps = validFps
-        if (_currentFps.value == oldConfiguredFps || _currentFps.value > validFps) {
-            _currentFps.value = validFps
+        val validFps = synchronized(stateLock) {
+            val oldConfiguredFps = configuredFps
+            val coerced = coerceToSupportedFps(fps)
+            configuredFps = coerced
+            if (_currentFps.value == oldConfiguredFps || _currentFps.value > coerced) {
+                _currentFps.value = coerced
+            }
+            coerced
         }
         Timber.d("Configured FPS updated to: %d (requested=%d)", validFps, fps)
         com.aircontrol.runtime.PerfTelemetry.recordConfiguredFps(validFps)

@@ -158,23 +158,8 @@ jobs:
             echo "EFFECTIVE_KEY_PASSWORD=${KEY_PASSWORD:-$KEYSTORE_PASSWORD}" >> "$GITHUB_ENV"
             echo "EFFECTIVE_KEY_ALIAS=${KEY_ALIAS:-release}" >> "$GITHUB_ENV"
           else
-            echo "No KEYSTORE_BASE64 secret configured; generating self-signed CI release keystore"
-            FALLBACK_PASS="aircontrol_ci_release_2026"
-            FALLBACK_ALIAS="release"
-            keytool -genkeypair -v \
-              -keystore app/release.keystore \
-              -storetype PKCS12 \
-              -storepass "$FALLBACK_PASS" \
-              -keypass "$FALLBACK_PASS" \
-              -alias "$FALLBACK_ALIAS" \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=AirControl, OU=Mobile, O=AirControl, L=Unknown, ST=Unknown, C=US"
-            chmod 600 app/release.keystore
-            echo "EFFECTIVE_KS_PASSWORD=$FALLBACK_PASS" >> "$GITHUB_ENV"
-            echo "EFFECTIVE_KEY_PASSWORD=$FALLBACK_PASS" >> "$GITHUB_ENV"
-            echo "EFFECTIVE_KEY_ALIAS=$FALLBACK_ALIAS" >> "$GITHUB_ENV"
+            echo "::error::Missing KEYSTORE_BASE64 or KEYSTORE_PASSWORD secret; refusing to sign release APK with an ephemeral fallback keystore."
+            exit 1
           fi
           test -s app/release.keystore
       - name: Build signed release APK

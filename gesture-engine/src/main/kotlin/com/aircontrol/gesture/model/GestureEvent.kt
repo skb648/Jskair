@@ -7,6 +7,7 @@ sealed class GestureEvent {
     data class Swipe(
         val direction: SwipeDirection,
         override val timestampMs: Long,
+        val velocity: Float = 0f,
     ) : GestureEvent()
 
     data class Pinch(

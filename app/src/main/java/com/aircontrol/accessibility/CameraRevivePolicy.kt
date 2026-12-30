@@ -65,6 +65,7 @@ object CameraRevivePolicy {
         exclusiveCameraUser: Boolean,
         permissionGranted: Boolean,
         activityVisible: Boolean,
+        coldStartRequiresVisible: Boolean = false,
     ): Decision = when {
         gesturesEnabled && isTracking -> Decision.ALREADY_CONSISTENT
         !gesturesEnabled && !isTracking -> Decision.ALREADY_CONSISTENT
@@ -72,6 +73,8 @@ object CameraRevivePolicy {
         keyguardLocked -> Decision.DEFER_KEYGUARD
         exclusiveCameraUser -> Decision.SUPPRESS_EXCLUSIVE_USER
         !permissionGranted -> Decision.DEFER_PERMISSION
-        else -> if (activityVisible) Decision.REVIVE else Decision.REVIVE_BACKGROUND
+        activityVisible -> Decision.REVIVE
+        coldStartRequiresVisible -> Decision.DEFER_NOT_VISIBLE
+        else -> Decision.REVIVE_BACKGROUND
     }
 }

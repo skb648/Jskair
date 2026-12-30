@@ -52,6 +52,9 @@ object StageLog {
         val elapsedRealtimeMs: Long,
     ) {
         fun format(): String = buildString {
+            append("t=")
+            append(elapsedRealtimeMs)
+            append("ms ")
             append(stage)
             append(' ')
             append(if (ok) "OK" else "FAIL")

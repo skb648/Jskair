@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -35,8 +36,10 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,12 +48,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import com.aircontrol.R
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aircontrol.accessibility.GestureAction
 import com.aircontrol.accessibility.displayNameRes
 import com.aircontrol.data.model.CustomGesture
@@ -65,28 +70,49 @@ fun CustomGestureScreen(
     onNavigateBack: () -> Unit,
     viewModel: CustomGestureViewModel = hiltViewModel(),
 ) {
-    val customGestures by viewModel.customGestures.collectAsState()
-    val creatorState by viewModel.creatorState.collectAsState()
+    val customGestures by viewModel.customGestures.collectAsStateWithLifecycle()
+    val creatorState by viewModel.creatorState.collectAsStateWithLifecycle()
     var showCreator by rememberSaveable { mutableStateOf(false) }
     // Fix (verified U2): deletion used to fire on a single tap with no
     // confirmation and no undo — an accidental tap erased a long recording.
     var pendingDelete by remember { mutableStateOf<com.aircontrol.data.model.CustomGesture?>(null) }
+
+    LaunchedEffect(creatorState.isSaved) {
+        if (creatorState.isSaved && showCreator) {
+            showCreator = false
+            viewModel.resetCreator()
+        }
+    }
+
+    BackHandler(enabled = showCreator) {
+        showCreator = false
+        viewModel.resetCreator()
+    }
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.custom_gestures_title)) },
                 navigationIcon = {
-                    IconButton(onClick = onNavigateBack) {
+                    IconButton(onClick = {
+                        if (showCreator) {
+                            showCreator = false
+                            viewModel.resetCreator()
+                        } else {
+                            onNavigateBack()
+                        }
+                    }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.custom_gestures_back_cd))
                     }
                 },
                 actions = {
-                    IconButton(onClick = {
-                        viewModel.resetCreator()
-                        showCreator = true
-                    }) {
-                        Icon(Icons.Default.Add, contentDescription = stringResource(R.string.custom_gestures_add_cd))
+                    if (!showCreator) {
+                        IconButton(onClick = {
+                            viewModel.resetCreator()
+                            showCreator = true
+                        }) {
+                            Icon(Icons.Default.Add, contentDescription = stringResource(R.string.custom_gestures_add_cd))
+                        }
                     }
                 },
             )
@@ -123,16 +149,35 @@ fun CustomGestureScreen(
                 onDirectionChange = viewModel::updateDirection,
                 onActionChange = viewModel::updateAction,
                 onRecordShape = viewModel::captureTemplate,
-                onSave = {
-                    viewModel.saveGesture()
-                    showCreator = false
-                },
+                onClearShape = viewModel::clearCapturedTemplate,
+                onSave = viewModel::saveGesture,
                 onCancel = {
                     showCreator = false
                     viewModel.resetCreator()
                 },
                 modifier = Modifier.padding(padding),
             )
+        } else if (customGestures.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .padding(32.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        stringResource(R.string.custom_gestures_empty_title),
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        stringResource(R.string.custom_gestures_empty_subtitle),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
         } else {
             Column(
                 modifier = Modifier
@@ -140,40 +185,18 @@ fun CustomGestureScreen(
                     .padding(padding)
                     .verticalScroll(rememberScrollState()),
             ) {
-                if (customGestures.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(32.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(
-                                stringResource(R.string.custom_gestures_empty_title),
-                                style = MaterialTheme.typography.titleMedium,
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                stringResource(R.string.custom_gestures_empty_subtitle),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                } else {
-                    customGestures.forEach { gesture ->
-                        CustomGestureItem(
-                            gesture = gesture,
-                            onToggle = { enabled ->
-                                viewModel.toggleGesture(gesture.id, enabled)
-                            },
-                            onEdit = {
-                                viewModel.startEditing(gesture)
-                                showCreator = true
-                            },
-                            onDelete = { pendingDelete = gesture },
-                        )
-                    }
+                customGestures.forEach { gesture ->
+                    CustomGestureItem(
+                        gesture = gesture,
+                        onToggle = { enabled ->
+                            viewModel.toggleGesture(gesture.id, enabled)
+                        },
+                        onEdit = {
+                            viewModel.startEditing(gesture)
+                            showCreator = true
+                        },
+                        onDelete = { pendingDelete = gesture },
+                    )
                 }
             }
         }
@@ -246,10 +269,15 @@ private fun CustomGestureCreatorPanel(
     onDirectionChange: (CustomGestureDirection) -> Unit,
     onActionChange: (GestureAction) -> Unit,
     onRecordShape: () -> Unit,
+    onClearShape: () -> Unit,
     onSave: () -> Unit,
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val usingNonPoseTrigger = state.capturedTemplate != null ||
+        state.isEditingLandmarkTemplate ||
+        state.isEditingFingerCount
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -278,17 +306,27 @@ private fun CustomGestureCreatorPanel(
             modifier = Modifier.fillMaxWidth(),
         )
 
-        Text(stringResource(R.string.custom_trigger_pose), style = MaterialTheme.typography.titleSmall)
-        CustomGesturePose.entries.forEach { pose ->
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                RadioButton(
-                    selected = state.selectedPose == pose,
-                    onClick = { onPoseChange(pose) },
-                )
-                Text(stringResource(pose.displayNameRes()), modifier = Modifier.padding(start = 8.dp))
+        if (!usingNonPoseTrigger) {
+            Text(stringResource(R.string.custom_trigger_pose), style = MaterialTheme.typography.titleSmall)
+            CustomGesturePose.entries.forEach { pose ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .selectable(
+                            selected = state.selectedPose == pose,
+                            role = Role.RadioButton,
+                            onClick = { onPoseChange(pose) },
+                        )
+                        .padding(vertical = 4.dp),
+                ) {
+                    RadioButton(
+                        selected = state.selectedPose == pose,
+                        onClick = null,
+                    )
+                    Text(stringResource(pose.displayNameRes()), modifier = Modifier.padding(start = 8.dp))
+                }
             }
         }
 
@@ -301,19 +339,32 @@ private fun CustomGestureCreatorPanel(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Button(
-            onClick = onRecordShape,
-            enabled = !state.isCapturingTemplate,
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = stringResource(
-                    when {
-                        state.isCapturingTemplate -> R.string.custom_gestures_recording
-                        state.capturedTemplate != null -> R.string.custom_gestures_recorded
-                        else -> R.string.custom_gestures_record_button
-                    },
-                ),
-            )
+            Button(
+                onClick = onRecordShape,
+                enabled = !state.isCapturingTemplate,
+            ) {
+                Text(
+                    text = stringResource(
+                        when {
+                            state.isCapturingTemplate -> R.string.custom_gestures_recording
+                            state.capturedTemplate != null -> R.string.custom_gestures_recorded
+                            else -> R.string.custom_gestures_record_button
+                        },
+                    ),
+                )
+            }
+            if (state.capturedTemplate != null || state.isEditingLandmarkTemplate) {
+                OutlinedButton(
+                    onClick = onClearShape,
+                    enabled = !state.isCapturingTemplate,
+                ) {
+                    Text(stringResource(R.string.custom_gestures_clear_shape))
+                }
+            }
         }
         if (state.templateCaptureFailed) {
             Text(
@@ -322,7 +373,7 @@ private fun CustomGestureCreatorPanel(
                 color = MaterialTheme.colorScheme.error,
             )
         }
-        if (state.capturedTemplate != null) {
+        if (state.capturedTemplate != null || state.isEditingLandmarkTemplate) {
             Text(
                 text = stringResource(R.string.custom_gestures_record_will_use),
                 style = MaterialTheme.typography.bodySmall,
@@ -330,17 +381,27 @@ private fun CustomGestureCreatorPanel(
             )
         }
 
-        Text(stringResource(R.string.custom_direction_optional), style = MaterialTheme.typography.titleSmall)
-        CustomGestureDirection.entries.forEach { direction ->
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                RadioButton(
-                    selected = state.selectedDirection == direction,
-                    onClick = { onDirectionChange(direction) },
-                )
-                Text(stringResource(direction.displayNameRes()), modifier = Modifier.padding(start = 8.dp))
+        if (!usingNonPoseTrigger) {
+            Text(stringResource(R.string.custom_direction_optional), style = MaterialTheme.typography.titleSmall)
+            CustomGestureDirection.entries.forEach { direction ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .selectable(
+                            selected = state.selectedDirection == direction,
+                            role = Role.RadioButton,
+                            onClick = { onDirectionChange(direction) },
+                        )
+                        .padding(vertical = 4.dp),
+                ) {
+                    RadioButton(
+                        selected = state.selectedDirection == direction,
+                        onClick = null,
+                    )
+                    Text(stringResource(direction.displayNameRes()), modifier = Modifier.padding(start = 8.dp))
+                }
             }
         }
 
@@ -350,6 +411,7 @@ private fun CustomGestureCreatorPanel(
         ExposedDropdownMenuBox(
             expanded = expanded,
             onExpandedChange = { expanded = !expanded },
+            modifier = Modifier.fillMaxWidth(),
         ) {
             OutlinedTextField(
                 value = stringResource(state.selectedAction.displayNameRes()),
@@ -358,7 +420,9 @@ private fun CustomGestureCreatorPanel(
                 trailingIcon = {
                     ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded)
                 },
-                modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable, enabled = true),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .menuAnchor(MenuAnchorType.PrimaryNotEditable, enabled = true),
             )
             ExposedDropdownMenu(
                 expanded = expanded,
@@ -374,6 +438,14 @@ private fun CustomGestureCreatorPanel(
                     )
                 }
             }
+        }
+
+        if (state.limitReached) {
+            Text(
+                text = stringResource(R.string.custom_gestures_limit_reached),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
         }
 
         Spacer(modifier = Modifier.height(8.dp))

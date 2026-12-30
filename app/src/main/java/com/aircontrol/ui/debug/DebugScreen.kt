@@ -32,7 +32,6 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,7 +45,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -55,6 +53,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.camera.view.PreviewView
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aircontrol.R
 import com.aircontrol.gesture.model.GestureEngineState
 import com.aircontrol.gesture.model.Pose
@@ -66,6 +66,7 @@ import com.aircontrol.ui.theme.ElectricBlue
 import com.aircontrol.ui.theme.ErrorRed
 import com.aircontrol.ui.theme.SuccessGreen
 import com.aircontrol.ui.theme.WarningOrange
+import java.util.Locale
 
 /**
  * Debug screen for development: live camera preview with landmark skeleton overlay,
@@ -78,23 +79,22 @@ fun DebugScreen(
     onNavigateBack: () -> Unit,
     viewModel: DebugViewModel = hiltViewModel(),
 ) {
-    val handFrame by viewModel.handFrame.collectAsState()
-    val isServiceRunning by viewModel.isServiceRunning.collectAsState()
-    val currentFps by viewModel.currentFps.collectAsState()
-    val isHandDetected by viewModel.isHandDetected.collectAsState()
-    val measuredFps by viewModel.measuredFps.collectAsState()
-    val gestureLabel by viewModel.gestureLabel.collectAsState()
-    val engineState by viewModel.engineState.collectAsState()
-    val currentPose by viewModel.currentPose.collectAsState()
-    val armingProgress by viewModel.armingProgress.collectAsState()
-    val guardFailures by viewModel.guardFailures.collectAsState()
-    val guardLog by viewModel.guardLog.collectAsState()
-    val swipeDebug by viewModel.swipeDebug.collectAsState()
-    val swipeRejections by viewModel.swipeRejections.collectAsState()
-    val swipeLog by viewModel.swipeLog.collectAsState()
+    val handFrame by viewModel.handFrame.collectAsStateWithLifecycle()
+    val isServiceRunning by viewModel.isServiceRunning.collectAsStateWithLifecycle()
+    val currentFps by viewModel.currentFps.collectAsStateWithLifecycle()
+    val isHandDetected by viewModel.isHandDetected.collectAsStateWithLifecycle()
+    val measuredFps by viewModel.measuredFps.collectAsStateWithLifecycle()
+    val gestureLabel by viewModel.gestureLabel.collectAsStateWithLifecycle()
+    val engineState by viewModel.engineState.collectAsStateWithLifecycle()
+    val currentPose by viewModel.currentPose.collectAsStateWithLifecycle()
+    val armingProgress by viewModel.armingProgress.collectAsStateWithLifecycle()
+    val guardFailures by viewModel.guardFailures.collectAsStateWithLifecycle()
+    val guardLog by viewModel.guardLog.collectAsStateWithLifecycle()
+    val swipeDebug by viewModel.swipeDebug.collectAsStateWithLifecycle()
+    val swipeRejections by viewModel.swipeRejections.collectAsStateWithLifecycle()
+    val swipeLog by viewModel.swipeLog.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
-    @Suppress("DEPRECATION")
     val lifecycleOwner = LocalLifecycleOwner.current
 
     LaunchedEffect(Unit) {
@@ -193,6 +193,7 @@ fun DebugScreen(
                 FpsOverlay(
                     fps = measuredFps,
                     isHandDetected = isHandDetected,
+                    modifier = Modifier.align(Alignment.TopEnd),
                 )
 
                 // Gesture label overlay at bottom center
@@ -200,6 +201,7 @@ fun DebugScreen(
                     gestureLabel = gestureLabel,
                     engineState = engineState,
                     armingProgress = armingProgress,
+                    modifier = Modifier.align(Alignment.BottomCenter),
                 )
             }
         }
@@ -389,8 +391,11 @@ private fun StatsBar(
                     perfSummary = if (s.framesProcessed == 0L) {
                         "perf: waiting for frames"
                     } else {
-                        "perf: actual %dfps (cfg %d) · p50 %dms p95 %dms · drop T%d/N%d · " +
-                            "anlz %dms · hand %dms face %dms".format(
+                        (
+                            "perf: actual %dfps (cfg %d) · p50 %dms p95 %dms · drop T%d/N%d · " +
+                                "anlz %dms · hand %dms face %dms"
+                            ).format(
+                            Locale.US,
                             s.actualFps.toInt(), s.configuredFps,
                             s.intervalP50Ms, s.intervalP95Ms,
                             s.framesDroppedThrottle, s.framesDroppedNoTracker,
@@ -418,6 +423,7 @@ private fun StatsBar(
 private fun FpsOverlay(
     fps: Int,
     isHandDetected: Boolean,
+    modifier: Modifier = Modifier,
 ) {
     val bgColor by animateColorAsState(
         targetValue = if (isHandDetected) {
@@ -435,7 +441,7 @@ private fun FpsOverlay(
     )
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .padding(Dimens.paddingSmall)
             .background(bgColor, RoundedCornerShape(Dimens.spacing8)),
         contentAlignment = Alignment.Center,
@@ -467,9 +473,10 @@ private fun GestureLabelOverlay(
     gestureLabel: String,
     engineState: GestureEngineState,
     armingProgress: Float,
+    modifier: Modifier = Modifier,
 ) {
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(Dimens.paddingMedium),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -492,7 +499,7 @@ private fun GestureLabelOverlay(
                 GestureEngineState.ARMED -> SuccessGreen
                 GestureEngineState.EXECUTING -> ElectricBlue
                 GestureEngineState.ARMING -> WarningOrange
-                else -> MaterialTheme.colorScheme.onSurface // was Color.White
+                else -> Color.White // High contrast on dark scrim in both themes
             }
             Box(
                 modifier = Modifier
@@ -546,21 +553,30 @@ private fun HandSkeletonOverlay(
 
         val canvasWidth = size.width
         val canvasHeight = size.height
+        val frameAspect = handFrame.frameAspectRatio
+        val d = density
+
+        fun mapPt(x: Float, y: Float): Offset {
+            val mapped = mapLandmarkToFillCenter(x, y, frameAspect, canvasWidth, canvasHeight)
+            return Offset(mapped.first, mapped.second)
+        }
 
         // Draw bone connections
         HandConnections.CONNECTIONS.forEach { (startIdx, endIdx) ->
             val start = handFrame.landmarks.getOrNull(startIdx)
             val end = handFrame.landmarks.getOrNull(endIdx)
             if (start != null && end != null) {
+                val p0 = mapPt(start.x, start.y)
+                val p1 = mapPt(end.x, end.y)
                 val path = Path().apply {
-                    moveTo(start.x * canvasWidth, start.y * canvasHeight)
-                    lineTo(end.x * canvasWidth, end.y * canvasHeight)
+                    moveTo(p0.x, p0.y)
+                    lineTo(p1.x, p1.y)
                 }
                 drawPath(
                     path = path,
                     color = connectionColor,
                     style = Stroke(
-                        width = 4f,
+                        width = 1.8f * d,
                         cap = StrokeCap.Round,
                         join = StrokeJoin.Round,
                     ),
@@ -569,7 +585,7 @@ private fun HandSkeletonOverlay(
         }
 
         // Draw distal bone connections (fingertip segments) with brighter color
-        val tipConnectionColor = ElectricBlue.copy(alpha = 0.7f)
+        val tipConnectionColor = ElectricBlue.copy(alpha = 0.8f)
         val tipConnections = listOf(
             3 to 4, 7 to 8, 11 to 12, 15 to 16, 19 to 20,
         )
@@ -579,54 +595,87 @@ private fun HandSkeletonOverlay(
             if (start != null && end != null) {
                 drawLine(
                     color = tipConnectionColor,
-                    start = Offset(start.x * canvasWidth, start.y * canvasHeight),
-                    end = Offset(end.x * canvasWidth, end.y * canvasHeight),
-                    strokeWidth = 5f,
+                    start = mapPt(start.x, start.y),
+                    end = mapPt(end.x, end.y),
+                    strokeWidth = 2.4f * d,
                     cap = StrokeCap.Round,
                 )
             }
         }
 
-        // Draw all landmark points
+        // Draw all landmark points (wrist drawn once with larger marker)
         val fingerTips = setOf(4, 8, 12, 16, 20)
         handFrame.landmarks.forEachIndexed { index, landmark ->
+            if (index == 0) return@forEachIndexed
             val isTip = index in fingerTips
-            val radius = if (isTip) 10f else 6f
-            val color = when {
-                index == 0 -> wristColor
-                isTip -> tipColor
-                else -> landmarkColor
-            }
+            val radius = (if (isTip) 4.2f else 2.6f) * d
+            val color = if (isTip) tipColor else landmarkColor
+            val pt = mapPt(landmark.x, landmark.y)
 
             if (isTip) {
                 drawCircle(
                     color = color.copy(alpha = 0.3f),
-                    center = Offset(landmark.x * canvasWidth, landmark.y * canvasHeight),
-                    radius = radius + 4f,
+                    center = pt,
+                    radius = radius + 2.2f * d,
                 )
             }
 
             drawCircle(
                 color = color,
-                center = Offset(landmark.x * canvasWidth, landmark.y * canvasHeight),
+                center = pt,
                 radius = radius,
             )
         }
 
         // Draw wrist with special marker
         handFrame.landmarks.getOrNull(0)?.let { wrist ->
+            val pt = mapPt(wrist.x, wrist.y)
             drawCircle(
                 color = wristColor.copy(alpha = 0.3f),
-                center = Offset(wrist.x * canvasWidth, wrist.y * canvasHeight),
-                radius = 16f,
+                center = pt,
+                radius = 7.2f * d,
             )
             drawCircle(
                 color = wristColor,
-                center = Offset(wrist.x * canvasWidth, wrist.y * canvasHeight),
-                radius = 10f,
+                center = pt,
+                radius = 4.4f * d,
             )
         }
     }
+}
+
+/**
+ * Projects a normalized [0, 1] landmark from a camera frame with aspect ratio
+ * [frameAspect] (width / height) onto a view of size [viewWidth] x [viewHeight]
+ * using the same uniform center-crop math as [PreviewView.ScaleType.FILL_CENTER].
+ */
+internal fun mapLandmarkToFillCenter(
+    normX: Float,
+    normY: Float,
+    frameAspect: Float,
+    viewWidth: Float,
+    viewHeight: Float,
+): Pair<Float, Float> {
+    if (!frameAspect.isFinite() || frameAspect <= 0f || viewWidth <= 0f || viewHeight <= 0f) {
+        return (normX * viewWidth) to (normY * viewHeight)
+    }
+    val viewAspect = viewWidth / viewHeight
+    val displayedW: Float
+    val displayedH: Float
+    val offsetX: Float
+    val offsetY: Float
+    if (frameAspect > viewAspect) {
+        displayedH = viewHeight
+        displayedW = viewHeight * frameAspect
+        offsetX = (viewWidth - displayedW) * 0.5f
+        offsetY = 0f
+    } else {
+        displayedW = viewWidth
+        displayedH = viewWidth / frameAspect
+        offsetX = 0f
+        offsetY = (viewHeight - displayedH) * 0.5f
+    }
+    return (offsetX + normX * displayedW) to (offsetY + normY * displayedH)
 }
 
 /**

@@ -10,9 +10,9 @@ data class GestureIntent(
     val timestampMs: Long = 0L,
 ) {
     init {
-        require(confidence in 0f..1f) { "confidence must be in [0,1]" }
+        require(confidence.isFinite() && confidence in 0f..1f) { "confidence must be finite in [0,1]" }
         if (type == IntentType.MOVE || type == IntentType.CLICK || type == IntentType.DRAG) {
-            require(x != null && y != null) { "$type requires coordinates" }
+            require(x != null && y != null && x.isFinite() && y.isFinite()) { "$type requires finite coordinates" }
         }
     }
 }

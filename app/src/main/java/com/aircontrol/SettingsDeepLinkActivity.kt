@@ -16,9 +16,11 @@ class SettingsDeepLinkActivity : Activity() {
         super.onCreate(savedInstanceState)
         val intent = Intent(this, MainActivity::class.java).apply {
             action = MainActivity.ACTION_OPEN_SETTINGS
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
-        startActivity(intent)
+        runCatching { startActivity(intent) }
         finish()
     }
 }

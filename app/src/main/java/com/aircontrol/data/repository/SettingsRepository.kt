@@ -78,11 +78,21 @@ interface SettingsRepository {
     suspend fun updateCursorResponseProfile(profile: CursorResponseProfile) {}
 
     suspend fun updateGpuAccelerationEnabled(enabled: Boolean) {}
+    suspend fun updateAutoFpsMatch(enabled: Boolean) {}
 
     // Gesture map
     val gestureMapConfig: Flow<GestureMapConfig>
 
     suspend fun updateGestureAction(key: String, action: String)
+
+    suspend fun swapGestureActions(keyA: String, keyB: String) {}
+
+    suspend fun replaceGestureMap(config: GestureMapConfig) {}
+
+    suspend fun updateBlinkAndEyeTracking(blinkEnabled: Boolean, eyeTrackingEnabled: Boolean) {
+        updateBlinkClickEnabled(blinkEnabled)
+        updateEyeTrackingEnabled(eyeTrackingEnabled)
+    }
 
     suspend fun resetGestureMapToDefaults()
 

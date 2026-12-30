@@ -62,4 +62,7 @@ enum class BlockReason(val stableId: String) {
 
     /** The target surface is protected by Android security (system dialog, secure app). */
     PROTECTED_SCREEN_BLOCKED("protected_screen_blocked"),
+
+    /** Content under the dwell cursor changed before the click fired. */
+    DWELL_CONTENT_CHANGED("dwell_content_changed"),
 }

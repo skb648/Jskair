@@ -33,27 +33,32 @@ class BlockReasonHub(
      */
     var onChange: ((BlockReason?) -> Unit)? = null
 
+    private val lock = Any()
+
     /** The reason currently surfaced, or null when nothing is blocked. */
-    fun currentReason(): BlockReason? = current
+    fun currentReason(): BlockReason? = synchronized(lock) { current }
 
     /**
      * Reports that [reason] blocked an interaction at [atMs]. Returns true only
      * when the effective surfaced reason changed (callers update UI/status then).
      */
     fun record(reason: BlockReason, atMs: Long): Boolean {
-        counts[reason] = (counts[reason] ?: 0) + 1
-        if (current == reason) {
-            // Same reason still current. Re-surface only after a quiet gap so a
-            // sustained block (e.g. face lost) does not repaint every frame.
-            if (atMs - lastSurfacedAtMs < minRepeatMs) return false
-            lastSurfacedAtMs = atMs
-            onChange?.invoke(reason)
-            return true
+        val changed = synchronized(lock) {
+            counts[reason] = (counts[reason] ?: 0) + 1
+            if (current == reason) {
+                // Same reason still current. Re-surface only after a quiet gap so a
+                // sustained block (e.g. face lost) does not repaint every frame.
+                if (atMs - lastSurfacedAtMs < minRepeatMs) return false
+                lastSurfacedAtMs = atMs
+                true
+            } else {
+                current = reason
+                lastSurfacedAtMs = atMs
+                true
+            }
         }
-        current = reason
-        lastSurfacedAtMs = atMs
-        onChange?.invoke(reason)
-        return true
+        if (changed) onChange?.invoke(reason)
+        return changed
     }
 
     /**
@@ -62,25 +67,31 @@ class BlockReasonHub(
      * Returns true when the surfaced reason actually cleared.
      */
     fun clearIfCurrent(reason: BlockReason, atMs: Long): Boolean {
-        if (current != reason) return false
-        current = null
-        lastSurfacedAtMs = atMs
-        onChange?.invoke(null)
-        return true
+        val cleared = synchronized(lock) {
+            if (current != reason) return false
+            current = null
+            lastSurfacedAtMs = atMs
+            true
+        }
+        if (cleared) onChange?.invoke(null)
+        return cleared
     }
 
     /** Clears every reason. Returns true when something was actually cleared. */
     fun clearAll(atMs: Long): Boolean {
-        if (current == null) return false
-        current = null
-        lastSurfacedAtMs = atMs
-        onChange?.invoke(null)
-        return true
+        val cleared = synchronized(lock) {
+            if (current == null) return false
+            current = null
+            lastSurfacedAtMs = atMs
+            true
+        }
+        if (cleared) onChange?.invoke(null)
+        return cleared
     }
 
     /** Occurrence count per reason since construction (debug diagnostics). */
-    fun occurrences(reason: BlockReason): Int = counts[reason] ?: 0
+    fun occurrences(reason: BlockReason): Int = synchronized(lock) { counts[reason] ?: 0 }
 
     /** Snapshot of all recorded counts. */
-    fun countSnapshot(): Map<BlockReason, Int> = counts.toMap()
+    fun countSnapshot(): Map<BlockReason, Int> = synchronized(lock) { counts.toMap() }
 }

@@ -1,8 +1,10 @@
 package com.aircontrol.ui.settings
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -11,15 +13,19 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.outlined.Vibration
+import androidx.compose.ui.draw.rotate
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -31,12 +37,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -46,6 +54,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aircontrol.BuildConfig
 import com.aircontrol.R
@@ -55,8 +66,6 @@ import com.aircontrol.ui.Dimens
 import com.aircontrol.ui.components.SegmentedButtonGroup
 import com.aircontrol.ui.components.SettingSliderCard
 import com.aircontrol.ui.components.SettingSwitchRow
-import com.aircontrol.ui.theme.ElectricBlue
-import com.aircontrol.ui.theme.TextSecondary
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -82,6 +91,11 @@ fun SettingsScreen(
     var isDraggingGazeSensitivity by remember { androidx.compose.runtime.mutableStateOf(false) }
     var isDraggingBlinkWindow by remember { androidx.compose.runtime.mutableStateOf(false) }
     val haptics = LocalHapticFeedback.current
+    val tickHaptic: () -> Unit = {
+        if (preferences.hapticFeedback) {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+    }
     LaunchedEffect(preferences.sensitivity) { if (!isDraggingSensitivity) sensitivity = preferences.sensitivity.toFloat() }
     LaunchedEffect(preferences.cursorSpeed) { if (!isDraggingCursorSpeed) cursorSpeed = preferences.cursorSpeed.toFloat() }
     LaunchedEffect(preferences.holdDuration) { if (!isDraggingHoldDuration) holdDuration = preferences.holdDuration.toFloat() }
@@ -117,13 +131,20 @@ fun SettingsScreen(
         },
         containerColor = MaterialTheme.colorScheme.background,
     ) { innerPadding ->
-        Column(
+        val context = androidx.compose.ui.platform.LocalContext.current
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .padding(horizontal = Dimens.paddingLarge)
-                .verticalScroll(rememberScrollState()),
+                .padding(innerPadding),
+            contentAlignment = Alignment.TopCenter,
         ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 760.dp)
+                    .fillMaxSize()
+                    .padding(horizontal = Dimens.paddingLarge)
+                    .verticalScroll(rememberScrollState()),
+            ) {
             // ===== Gesture Controls =====
             SectionHeader(title = stringResource(R.string.settings_section_gesture_controls))
 
@@ -132,7 +153,7 @@ fun SettingsScreen(
                 valueLabel = stringResource(R.string.settings_percent_value, sensitivity.toInt()),
                 value = sensitivity,
                 onValueChange = { isDraggingSensitivity = true; sensitivity = it },
-                onValueChangeFinished = { isDraggingSensitivity = false; haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateSensitivity(sensitivity.toInt()) },
+                onValueChangeFinished = { isDraggingSensitivity = false; tickHaptic(); viewModel.updateSensitivity(sensitivity.toInt()) },
                 valueRange = 1f..100f,
             )
 
@@ -153,7 +174,7 @@ fun SettingsScreen(
                     SegmentedButtonGroup(
                         options = HandPreference.entries,
                         selectedOption = preferences.handPreference,
-                        onOptionSelected = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateHandPreference(it) },
+                        onOptionSelected = { tickHaptic(); viewModel.updateHandPreference(it) },
                         labelMapper = { it.displayName() },
                     )
                 }
@@ -176,8 +197,35 @@ fun SettingsScreen(
                     SegmentedButtonGroup(
                         options = listOf(15, 24, 30, 60),
                         selectedOption = preferences.analysisFps,
-                        onOptionSelected = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateAnalysisFps(it) },
+                        enabled = !preferences.autoFpsMatch,
+                        onOptionSelected = { tickHaptic(); viewModel.updateAnalysisFps(it) },
                         labelMapper = { stringResource(R.string.settings_analysis_fps_value, it) },
+                    )
+                    if (preferences.eyeTrackingEnabled) {
+                        Spacer(modifier = Modifier.height(Dimens.spacing4))
+                        Text(
+                            text = stringResource(R.string.settings_analysis_fps_eye_cap_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (preferences.batterySaver) {
+                        Spacer(modifier = Modifier.height(Dimens.spacing4))
+                        Text(
+                            text = stringResource(R.string.settings_fps_battery_saver_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(Dimens.spacing12))
+                    SettingSwitchRow(
+                        title = stringResource(R.string.settings_auto_fps_match),
+                        subtitle = stringResource(R.string.settings_auto_fps_match_subtitle),
+                        checked = preferences.autoFpsMatch,
+                        onCheckedChange = {
+                            tickHaptic()
+                            viewModel.updateAutoFpsMatch(it)
+                        },
                     )
                 }
             }
@@ -202,20 +250,20 @@ fun SettingsScreen(
                     Text(
                         text = stringResource(R.string.settings_cursor_response_profile_subtitle),
                         style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(modifier = Modifier.height(Dimens.spacing8))
                     SegmentedButtonGroup(
                         options = CursorResponseProfile.entries,
                         selectedOption = preferences.cursorResponseProfile,
-                        onOptionSelected = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateCursorResponseProfile(it) },
+                        onOptionSelected = { tickHaptic(); viewModel.updateCursorResponseProfile(it) },
                         labelMapper = { it.displayName() },
                     )
                     Spacer(modifier = Modifier.height(Dimens.spacing8))
                     Text(
                         text = preferences.cursorResponseProfile.descriptionText(),
                         style = MaterialTheme.typography.bodySmall,
-                        color = ElectricBlue,
+                        color = MaterialTheme.colorScheme.primary,
                     )
                 }
             }
@@ -224,10 +272,11 @@ fun SettingsScreen(
 
             SettingSliderCard(
                 title = stringResource(R.string.settings_cursor_gain),
+                subtitle = stringResource(R.string.settings_cursor_gain_hint),
                 valueLabel = stringResource(R.string.settings_percent_value, cursorGain.toInt()),
                 value = cursorGain,
                 onValueChange = { isDraggingCursorGain = true; cursorGain = it },
-                onValueChangeFinished = { isDraggingCursorGain = false; haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateCursorGain(cursorGain.toInt()) },
+                onValueChangeFinished = { isDraggingCursorGain = false; tickHaptic(); viewModel.updateCursorGain(cursorGain.toInt()) },
                 valueRange = 0f..100f,
             )
 
@@ -235,10 +284,16 @@ fun SettingsScreen(
 
             SettingSliderCard(
                 title = stringResource(R.string.settings_cursor_speed),
+                subtitle = if (preferences.eyeTrackingEnabled) {
+                    stringResource(R.string.settings_cursor_smoothing_hint) + " · " +
+                        stringResource(R.string.settings_hand_only_note)
+                } else {
+                    stringResource(R.string.settings_cursor_smoothing_hint)
+                },
                 valueLabel = stringResource(R.string.settings_percent_value, cursorSpeed.toInt()),
                 value = cursorSpeed,
                 onValueChange = { isDraggingCursorSpeed = true; cursorSpeed = it },
-                onValueChangeFinished = { isDraggingCursorSpeed = false; haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateCursorSpeed(cursorSpeed.toInt()) },
+                onValueChangeFinished = { isDraggingCursorSpeed = false; tickHaptic(); viewModel.updateCursorSpeed(cursorSpeed.toInt()) },
                 valueRange = 1f..100f,
             )
 
@@ -249,7 +304,7 @@ fun SettingsScreen(
                 valueLabel = stringResource(R.string.settings_duration_ms_value, holdDuration.toInt()),
                 value = holdDuration,
                 onValueChange = { isDraggingHoldDuration = true; holdDuration = it },
-                onValueChangeFinished = { isDraggingHoldDuration = false; haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateHoldDuration(holdDuration.toInt()) },
+                onValueChangeFinished = { isDraggingHoldDuration = false; tickHaptic(); viewModel.updateHoldDuration(holdDuration.toInt()) },
                 valueRange = 200f..2000f,
                 steps = 8,
             )
@@ -263,7 +318,7 @@ fun SettingsScreen(
                 title = stringResource(R.string.settings_cursor_mode),
                 subtitle = stringResource(R.string.settings_cursor_mode_subtitle),
                 checked = preferences.cursorEnabled,
-                onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateCursorEnabled(it) },
+                onCheckedChange = { tickHaptic(); viewModel.updateCursorEnabled(it) },
                 icon = Icons.Default.TouchApp,
             )
 
@@ -273,7 +328,7 @@ fun SettingsScreen(
                 title = stringResource(R.string.settings_haptic_feedback),
                 subtitle = stringResource(R.string.settings_haptic_subtitle),
                 checked = preferences.hapticFeedback,
-                onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateHapticFeedback(it) },
+                onCheckedChange = { tickHaptic(); viewModel.updateHapticFeedback(it) },
                 icon = Icons.Outlined.Vibration,
             )
 
@@ -283,7 +338,7 @@ fun SettingsScreen(
                 title = stringResource(R.string.settings_status_pill),
                 subtitle = stringResource(R.string.settings_status_pill_subtitle),
                 checked = preferences.statusPillEnabled,
-                onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateStatusPillEnabled(it) },
+                onCheckedChange = { tickHaptic(); viewModel.updateStatusPillEnabled(it) },
             )
 
             Spacer(modifier = Modifier.height(Dimens.spacing8))
@@ -292,7 +347,7 @@ fun SettingsScreen(
                 title = stringResource(R.string.settings_battery_saver),
                 subtitle = stringResource(R.string.settings_battery_saver_subtitle),
                 checked = preferences.batterySaver,
-                onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateBatterySaver(it) },
+                onCheckedChange = { tickHaptic(); viewModel.updateBatterySaver(it) },
             )
 
             Spacer(modifier = Modifier.height(Dimens.spacing8))
@@ -301,7 +356,7 @@ fun SettingsScreen(
                 title = stringResource(R.string.settings_start_on_boot),
                 subtitle = stringResource(R.string.settings_start_on_boot_subtitle),
                 checked = preferences.startOnBoot,
-                onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateStartOnBoot(it) },
+                onCheckedChange = { tickHaptic(); viewModel.updateStartOnBoot(it) },
             )
 
             Spacer(modifier = Modifier.height(Dimens.spacing24))
@@ -313,7 +368,7 @@ fun SettingsScreen(
                 title = stringResource(R.string.settings_dwell_to_click),
                 subtitle = stringResource(R.string.settings_dwell_to_click_subtitle),
                 checked = preferences.dwellEnabled,
-                onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateDwellEnabled(it) },
+                onCheckedChange = { tickHaptic(); viewModel.updateDwellEnabled(it) },
             )
 
             Spacer(modifier = Modifier.height(Dimens.spacing12))
@@ -322,8 +377,9 @@ fun SettingsScreen(
                 title = stringResource(R.string.settings_dwell_duration),
                 valueLabel = stringResource(R.string.settings_duration_ms_value, dwellDuration.toInt()),
                 value = dwellDuration,
+                enabled = preferences.dwellEnabled,
                 onValueChange = { isDraggingDwellDuration = true; dwellDuration = it },
-                onValueChangeFinished = { isDraggingDwellDuration = false; haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateDwellDuration(dwellDuration.toInt()) },
+                onValueChangeFinished = { isDraggingDwellDuration = false; tickHaptic(); viewModel.updateDwellDuration(dwellDuration.toInt()) },
                 valueRange = 400f..3000f,
                 steps = 12,
             )
@@ -332,14 +388,19 @@ fun SettingsScreen(
 
             SettingSwitchRow(
                 title = stringResource(R.string.settings_sit_back_mode),
-                subtitle = stringResource(R.string.settings_sit_back_mode_subtitle),
+                subtitle = if (preferences.eyeTrackingEnabled) {
+                    stringResource(R.string.settings_sit_back_mode_subtitle) + " · " +
+                        stringResource(R.string.settings_hand_only_note)
+                } else {
+                    stringResource(R.string.settings_sit_back_mode_subtitle)
+                },
                 checked = preferences.sitBackMode,
-                onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateSitBackMode(it) },
+                onCheckedChange = { tickHaptic(); viewModel.updateSitBackMode(it) },
             )
 
             Spacer(modifier = Modifier.height(Dimens.spacing12))
 
-            var showAdvanced by remember { mutableStateOf(false) }
+            var showAdvanced by rememberSaveable { mutableStateOf(false) }
             Card(
                 onClick = { showAdvanced = !showAdvanced },
                 modifier = Modifier.fillMaxWidth(),
@@ -363,13 +424,18 @@ fun SettingsScreen(
                         Text(
                             text = stringResource(R.string.settings_advanced_subtitle),
                             style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                    val chevronRotation by animateFloatAsState(
+                        targetValue = if (showAdvanced) 90f else 0f,
+                        label = "advanced_chevron_rotation",
+                    )
                     Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                         contentDescription = null,
-                        tint = ElectricBlue,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.rotate(chevronRotation),
                     )
                 }
             }
@@ -382,7 +448,7 @@ fun SettingsScreen(
                         title = stringResource(R.string.settings_gpu_acceleration),
                         subtitle = stringResource(R.string.settings_gpu_acceleration_subtitle),
                         checked = preferences.gpuAccelerationEnabled,
-                        onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateGpuAccelerationEnabled(it) },
+                        onCheckedChange = { tickHaptic(); viewModel.updateGpuAccelerationEnabled(it) },
                     )
 
                     Spacer(modifier = Modifier.height(Dimens.spacing8))
@@ -391,7 +457,7 @@ fun SettingsScreen(
                         title = stringResource(R.string.settings_stationary_click),
                         subtitle = stringResource(R.string.settings_stationary_click_subtitle),
                         checked = preferences.stationaryClickEnabled,
-                        onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateStationaryClickEnabled(it) },
+                        onCheckedChange = { tickHaptic(); viewModel.updateStationaryClickEnabled(it) },
                     )
 
                     Spacer(modifier = Modifier.height(Dimens.spacing8))
@@ -400,7 +466,7 @@ fun SettingsScreen(
                         title = stringResource(R.string.settings_palm_home),
                         subtitle = stringResource(R.string.settings_palm_home_subtitle),
                         checked = preferences.palmHomeEnabled,
-                        onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updatePalmHomeEnabled(it) },
+                        onCheckedChange = { tickHaptic(); viewModel.updatePalmHomeEnabled(it) },
                     )
 
                     Spacer(modifier = Modifier.height(Dimens.spacing8))
@@ -409,7 +475,7 @@ fun SettingsScreen(
                         title = stringResource(R.string.settings_swipe_open_palm),
                         subtitle = stringResource(R.string.settings_swipe_open_palm_subtitle),
                         checked = preferences.swipeRequiresOpenHand,
-                        onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateSwipeRequiresOpenHand(it) },
+                        onCheckedChange = { tickHaptic(); viewModel.updateSwipeRequiresOpenHand(it) },
                     )
 
                     Spacer(modifier = Modifier.height(Dimens.spacing8))
@@ -418,7 +484,7 @@ fun SettingsScreen(
                         title = stringResource(R.string.settings_invert_scroll),
                         subtitle = stringResource(R.string.settings_invert_scroll_subtitle),
                         checked = preferences.invertScrollDirection,
-                        onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateInvertScrollDirection(it) },
+                        onCheckedChange = { tickHaptic(); viewModel.updateInvertScrollDirection(it) },
                     )
 
                     Spacer(modifier = Modifier.height(Dimens.spacing8))
@@ -427,7 +493,7 @@ fun SettingsScreen(
                         title = stringResource(R.string.settings_reduced_motion),
                         subtitle = stringResource(R.string.settings_reduced_motion_subtitle),
                         checked = preferences.reducedMotion,
-                        onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateReducedMotion(it) },
+                        onCheckedChange = { tickHaptic(); viewModel.updateReducedMotion(it) },
                     )
                 }
             }
@@ -441,7 +507,7 @@ fun SettingsScreen(
                 title = stringResource(R.string.settings_eye_is_mouse),
                 subtitle = stringResource(R.string.settings_eye_is_mouse_subtitle),
                 checked = preferences.eyeTrackingEnabled,
-                onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateEyeTrackingEnabled(it) },
+                onCheckedChange = { tickHaptic(); viewModel.updateEyeTrackingEnabled(it) },
             )
 
             Spacer(modifier = Modifier.height(Dimens.spacing12))
@@ -472,7 +538,7 @@ fun SettingsScreen(
                     valueLabel = stringResource(R.string.settings_percent_value, gazeSensitivity.toInt()),
                     value = gazeSensitivity,
                     onValueChange = { isDraggingGazeSensitivity = true; gazeSensitivity = it },
-                    onValueChangeFinished = { isDraggingGazeSensitivity = false; haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateGazeSensitivity(gazeSensitivity.toInt()) },
+                    onValueChangeFinished = { isDraggingGazeSensitivity = false; tickHaptic(); viewModel.updateGazeSensitivity(gazeSensitivity.toInt()) },
                     valueRange = 0f..100f,
                 )
 
@@ -482,7 +548,7 @@ fun SettingsScreen(
                     title = stringResource(R.string.settings_invert_gaze),
                     subtitle = stringResource(R.string.settings_invert_gaze_subtitle),
                     checked = preferences.gazeInvertX,
-                    onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateGazeInvertX(it) },
+                    onCheckedChange = { tickHaptic(); viewModel.updateGazeInvertX(it) },
                 )
             }
 
@@ -500,7 +566,9 @@ fun SettingsScreen(
             // Fix (audit #12): a saved calibration can silently go stale when
             // position/lighting/glasses change — tell the user recalibrating is
             // the fix instead of leaving them with "tracking got worse".
-            if (preferences.personalizedGazeCalibration.isNotBlank()) {
+            if (preferences.personalizedGazeCalibration.isNotBlank() ||
+                preferences.gazeCalibration.isNotBlank()
+            ) {
                 Spacer(modifier = Modifier.height(Dimens.spacing4))
                 Text(
                     text = stringResource(R.string.settings_gaze_recalibrate_hint),
@@ -515,19 +583,24 @@ fun SettingsScreen(
                 title = stringResource(R.string.settings_blink_click),
                 subtitle = stringResource(R.string.settings_blink_click_subtitle),
                 checked = preferences.blinkClickEnabled,
-                onCheckedChange = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateBlinkClickEnabled(it) },
+                onCheckedChange = { tickHaptic(); viewModel.updateBlinkClickEnabled(it) },
             )
 
             Spacer(modifier = Modifier.height(Dimens.spacing8))
 
-            // Fix A10: tunable blink window — the fixed 300ms minimum forced an
-            // unnaturally slow blink; now the user picks what feels natural.
+            // Fix A10: tunable blink window — show exact active [min..max] ms range.
             SettingSliderCard(
                 title = stringResource(R.string.settings_blink_window),
+                subtitle = stringResource(
+                    R.string.settings_blink_window_dynamic_subtitle,
+                    blinkWindow.toInt(),
+                    blinkWindow.toInt() + 500,
+                ),
                 valueLabel = stringResource(R.string.settings_duration_ms_value, blinkWindow.toInt()),
                 value = blinkWindow,
+                enabled = preferences.blinkClickEnabled,
                 onValueChange = { isDraggingBlinkWindow = true; blinkWindow = it },
-                onValueChangeFinished = { isDraggingBlinkWindow = false; haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); viewModel.updateBlinkWindowMs(blinkWindow.toInt()) },
+                onValueChangeFinished = { isDraggingBlinkWindow = false; tickHaptic(); viewModel.updateBlinkWindowMs(blinkWindow.toInt()) },
                 valueRange = 150f..500f,
             )
 
@@ -572,7 +645,7 @@ fun SettingsScreen(
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowForward,
                         contentDescription = null,
-                        tint = ElectricBlue,
+                        tint = MaterialTheme.colorScheme.primary,
                     )
                 }
             }
@@ -606,7 +679,7 @@ fun SettingsScreen(
                         Text(
                             text = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
                             style = MaterialTheme.typography.bodyLarge,
-                            color = TextSecondary,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
 
@@ -619,15 +692,145 @@ fun SettingsScreen(
                         Icon(
                             imageVector = Icons.Default.Info,
                             contentDescription = null,
-                            tint = ElectricBlue,
+                            tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(Dimens.iconMedium),
                         )
-                        Spacer(modifier = Modifier.padding(Dimens.spacing8))
+                        Spacer(modifier = Modifier.width(Dimens.spacing8))
                         Text(
                             text = stringResource(R.string.settings_privacy_note),
                             style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
+
+                    Spacer(modifier = Modifier.height(Dimens.spacing16))
+
+                    // OEM background survival guard
+                    val settingsLifecycleOwner = LocalLifecycleOwner.current
+                    var batteryUnrestricted by remember {
+                        mutableStateOf(
+                            com.aircontrol.util.OemBatteryGuard.isIgnoringBatteryOptimizations(context),
+                        )
+                    }
+                    DisposableEffect(settingsLifecycleOwner, context) {
+                        val observer = LifecycleEventObserver { _, event ->
+                            if (event == Lifecycle.Event.ON_RESUME) {
+                                batteryUnrestricted =
+                                    com.aircontrol.util.OemBatteryGuard.isIgnoringBatteryOptimizations(context)
+                            }
+                        }
+                        settingsLifecycleOwner.lifecycle.addObserver(observer)
+                        onDispose { settingsLifecycleOwner.lifecycle.removeObserver(observer) }
+                    }
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                tickHaptic()
+                                val opened = com.aircontrol.util.OemBatteryGuard.openBatterySettings(context)
+                                if (!opened) {
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        R.string.settings_battery_guard_title,
+                                        android.widget.Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            },
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        ),
+                        shape = RoundedCornerShape(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(Dimens.spacing12),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.settings_battery_guard_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Spacer(modifier = Modifier.height(Dimens.spacing4))
+                                Text(
+                                    text = stringResource(
+                                        if (batteryUnrestricted) {
+                                            R.string.settings_battery_guard_unrestricted
+                                        } else {
+                                            R.string.settings_battery_guard_restricted
+                                        },
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Spacer(modifier = Modifier.height(Dimens.spacing4))
+                                Text(
+                                    text = stringResource(com.aircontrol.util.OemBatteryGuard.guidanceBodyRes()),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(Dimens.spacing12))
+
+                    // Offline diagnostic report export via ShareSheet
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                tickHaptic()
+                                val shared = com.aircontrol.runtime.DiagnosticReportBuilder.shareReport(context)
+                                if (!shared) {
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        R.string.diagnostic_share_failed,
+                                        android.widget.Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            },
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        ),
+                        shape = RoundedCornerShape(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(Dimens.spacing12),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.settings_export_diagnostics),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Spacer(modifier = Modifier.height(Dimens.spacing4))
+                                Text(
+                                    text = stringResource(R.string.settings_export_diagnostics_subtitle),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(Dimens.spacing16))
@@ -653,7 +856,7 @@ fun SettingsScreen(
                             Text(
                                 text = stringResource(R.string.settings_licenses_detail),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = TextSecondary,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }
@@ -661,6 +864,7 @@ fun SettingsScreen(
             }
 
             Spacer(modifier = Modifier.height(Dimens.spacing48))
+        }
         }
     }
 }
@@ -670,7 +874,7 @@ private fun SectionHeader(title: String) {
     Text(
         text = title,
         style = MaterialTheme.typography.labelLarge,
-        color = ElectricBlue,
+        color = MaterialTheme.colorScheme.primary,
         fontWeight = FontWeight.SemiBold,
         modifier = Modifier.padding(bottom = Dimens.spacing8),
     )

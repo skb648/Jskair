@@ -83,11 +83,22 @@ object EyeFeatureExtractor {
         val leftGeometry = eyeGeometry(frame, CanonicalEyes.LEFT)
         val rightGeometry = eyeGeometry(frame, CanonicalEyes.RIGHT)
 
-        val validCenters = listOfNotNull(leftGeometry?.eyeCenter, rightGeometry?.eyeCenter)
-        if (validCenters.isEmpty()) return BinocularEyeFeatures(null, null, null)
-
-        val faceCenterX = validCenters.map { it.x }.average().toFloat()
-        val faceCenterY = validCenters.map { it.y }.average().toFloat()
+        val faceCenterX: Float
+        val faceCenterY: Float
+        val faceRight: PointPx?
+        if (leftGeometry != null && rightGeometry != null) {
+            faceCenterX = (leftGeometry.eyeCenter.x + rightGeometry.eyeCenter.x) * 0.5f
+            faceCenterY = (leftGeometry.eyeCenter.y + rightGeometry.eyeCenter.y) * 0.5f
+            val dx = leftGeometry.eyeCenter.x - rightGeometry.eyeCenter.x
+            val dy = leftGeometry.eyeCenter.y - rightGeometry.eyeCenter.y
+            val len = hypot(dx.toDouble(), dy.toDouble()).toFloat()
+            faceRight = if (len.isFinite() && len > EPSILON) PointPx(dx / len, dy / len) else null
+        } else {
+            val only = leftGeometry ?: rightGeometry ?: return BinocularEyeFeatures(null, null, null)
+            faceCenterX = only.eyeCenter.x
+            faceCenterY = only.eyeCenter.y
+            faceRight = null
+        }
         val faceCenter = PointPx(faceCenterX, faceCenterY)
 
         val interEyeDistancePx = if (leftGeometry != null && rightGeometry != null) {
@@ -121,17 +132,12 @@ object EyeFeatureExtractor {
                 !irisDiameter.isFinite() || !eyeWidth.isFinite() || eyeWidth <= EPSILON
             ) return null
 
-            // Phase 2 (single intentional mirror/sign interpretation): the
-            // per-eye `along` axis points from this eye's NASAL corner to its
-            // TEMPORAL corner, so for the two eyes it points in opposite viewer
-            // directions. Deriving the sign from the geometry itself (instead of
-            // hardcoding +1/-1 per eye) keeps it correct under any camera
-            // mirroring, any left/right naming convention and any head roll.
-            val axisSign = if (axis.x >= 0f) 1f else -1f
-            // Offsets from the eye center in units of this eye's own width.
-            // `eyeCenter` is the midpoint of the two corners and therefore lies
-            // ON the axis, so (along - 0.5) is exactly the along-axis offset from
-            // the center and `perpendicular` is already measured from it.
+            // Derive sign relative to the shared binocular face-right vector when both eyes
+            // are present so head roll past +-90 deg never flips one eye discontinuously.
+            val alignment = if (faceRight != null) dot(axis, faceRight) else axis.x
+            val axisSign = if (alignment >= 0f) 1f else -1f
+            // Eye-aligned horizontal/vertical offsets from the eye center, normalized by eye width
+            // (+x toward face-right, +y downward along the face axis).
             val viewerX = axisSign * (along - 0.5f)
             val viewerY = -axisSign * perpendicular
             if (!viewerX.isFinite() || !viewerY.isFinite() || !axisSign.isFinite()) return null
@@ -239,14 +245,28 @@ object EyeFeatureExtractor {
         var radiusSum = 0.0
         var radiusMin = Float.POSITIVE_INFINITY
         var radiusMax = Float.NEGATIVE_INFINITY
+        var ringSumX = 0.0
+        var ringSumY = 0.0
         for (ringIndex in ring.indices) {
-            val radius = distance(p(ring[ringIndex]), iris)
+            val rp = p(ring[ringIndex])
+            ringSumX += rp.x.toDouble()
+            ringSumY += rp.y.toDouble()
+            val radius = distance(rp, iris)
             if (!radius.isFinite()) return null
             radiusSum += radius.toDouble()
             if (radius < radiusMin) radiusMin = radius
             if (radius > radiusMax) radiusMax = radius
         }
         val irisRadiusAverage = (radiusSum / ring.size).toFloat()
+        if (!irisRadiusAverage.isFinite() || irisRadiusAverage <= EPSILON) return null
+        val ringCenter = PointPx((ringSumX / ring.size).toFloat(), (ringSumY / ring.size).toFloat())
+        // Fuse center with ring centroid only when ring points sit symmetrically around iris center
+        // (reduces sub-pixel noise in real MediaPipe meshes without distorting asymmetric test fixtures).
+        val fusedIris = if (ring.size == 4 && distance(ringCenter, iris) <= irisRadiusAverage * 0.25f) {
+            PointPx(iris.x * 0.55f + ringCenter.x * 0.45f, iris.y * 0.55f + ringCenter.y * 0.45f)
+        } else {
+            iris
+        }
         val irisDiameter = irisRadiusAverage * 2f
 
         val upperMid = midpoint(upperOuter, upperInner)
@@ -259,19 +279,23 @@ object EyeFeatureExtractor {
 
         if (!lidOpening.isFinite() || !ear.isFinite() || !irisDiameter.isFinite()) return null
 
-        val geometryConsistency = 1f - abs(vertical1 - vertical2) / max(vertical1 + vertical2, EPSILON)
-        val irisConsistency = 1f - (radiusMax - radiusMin) / max(irisRadiusAverage, EPSILON)
-        // Fix (audit #31): geometry consistency alone calls a far-away, tiny face
-        // "high quality" even though the iris is a handful of pixels. Derate
-        // quality when the eye is small in frame (< 6% of the tracker width):
-        // full quality at >= 6%, down to 0.6x at ~2.4%.
-        val resolutionFactor = (eyeWidth / (frame.trackerWidthPx * 0.06f))
-            .coerceIn(0.6f, 1f)
+        val vSum = vertical1 + vertical2
+        val geometryConsistency = if (vSum > EPSILON) {
+            (1f - abs(vertical1 - vertical2) / vSum).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+        val irisConsistency = (1f - (radiusMax - radiusMin) / max(irisRadiusAverage, EPSILON)).coerceIn(0f, 1f)
+        // Derate quality strongly when the eye is tiny in frame (< 6% of min dim) so
+        // far-away faces with 2-3 px irises do not falsely pass action thresholds.
+        val resolutionRef = minOf(frame.trackerWidthPx, frame.trackerHeightPx).coerceAtLeast(1)
+        val resolutionFactor = (eyeWidth / (resolutionRef * 0.06f))
+            .coerceIn(0.2f, 1f)
         val quality = ((geometryConsistency + irisConsistency) * 0.5f * resolutionFactor).coerceIn(0f, 1f)
 
         return EyeGeometry(
             eyeCenter = eyeCenter,
-            irisCenter = iris,
+            irisCenter = fusedIris,
             irisDiameterPx = irisDiameter,
             eyeWidthPx = eyeWidth,
             lidOpening = lidOpening,

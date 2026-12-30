@@ -48,33 +48,38 @@ class FingerExtensionDetector(private val config: GestureEngineConfig) {
 
         val landmarks = input.landmarks
         val wrist = landmarks[LandmarkIndex.WRIST]
+        val aspect = input.frameAspectRatio.takeIf { it.isFinite() && it in 0.4f..2.5f } ?: 1f
         val threshold = currentConfig.scaledFingerExtensionThreshold()
 
         return FingerExtensionState(
-            thumb = isThumbExtended(landmarks),
+            thumb = isThumbExtended(landmarks, aspect),
             index = isFingerExtended(
                 tip = landmarks[LandmarkIndex.INDEX_TIP],
                 pip = landmarks[LandmarkIndex.INDEX_PIP],
                 wrist = wrist,
                 threshold = threshold,
+                aspect = aspect,
             ),
             middle = isFingerExtended(
                 tip = landmarks[LandmarkIndex.MIDDLE_TIP],
                 pip = landmarks[LandmarkIndex.MIDDLE_PIP],
                 wrist = wrist,
                 threshold = threshold,
+                aspect = aspect,
             ),
             ring = isFingerExtended(
                 tip = landmarks[LandmarkIndex.RING_TIP],
                 pip = landmarks[LandmarkIndex.RING_PIP],
                 wrist = wrist,
                 threshold = threshold,
+                aspect = aspect,
             ),
             pinky = isFingerExtended(
                 tip = landmarks[LandmarkIndex.PINKY_TIP],
                 pip = landmarks[LandmarkIndex.PINKY_PIP],
                 wrist = wrist,
                 threshold = threshold,
+                aspect = aspect,
             ),
         )
     }
@@ -95,11 +100,11 @@ class FingerExtensionDetector(private val config: GestureEngineConfig) {
         pip: Landmark3D,
         wrist: Landmark3D,
         threshold: Float,
+        aspect: Float = 1f,
     ): Boolean {
-        val tipToWrist = distance3D(tip, wrist)
-        val pipToWrist = distance3D(pip, wrist)
-        // Avoid division by zero for degenerate cases
-        if (pipToWrist < EPSILON) return false
+        val tipToWrist = distance3D(tip, wrist, aspect)
+        val pipToWrist = distance3D(pip, wrist, aspect)
+        if (!tipToWrist.isFinite() || !pipToWrist.isFinite() || pipToWrist < EPSILON) return false
         return tipToWrist > pipToWrist * threshold
     }
 
@@ -111,8 +116,8 @@ class FingerExtensionDetector(private val config: GestureEngineConfig) {
      *
      * The angle threshold is configurable and sensitivity-scaled.
      */
-    internal fun isThumbExtended(landmarks: List<Landmark3D>): Boolean {
-        return thumbAngleDeg(landmarks) > currentConfig.scaledThumbExtensionAngleDeg()
+    internal fun isThumbExtended(landmarks: List<Landmark3D>, aspect: Float = 1f): Boolean {
+        return thumbAngleDeg(landmarks, aspect) > currentConfig.scaledThumbExtensionAngleDeg()
     }
 
     /**
@@ -120,20 +125,25 @@ class FingerExtensionDetector(private val config: GestureEngineConfig) {
      * [StaticPoseClassifier] need the raw angle to apply their own margin for a
      * "clearly extended" thumb, instead of re-deriving it from a boolean.
      */
-    fun thumbAngleDeg(landmarks: List<Landmark3D>): Float {
+    fun thumbAngleDeg(landmarks: List<Landmark3D>, aspect: Float = 1f): Float {
         val mcp = landmarks[LandmarkIndex.THUMB_MCP]
         val ip = landmarks[LandmarkIndex.THUMB_IP]
         val tip = landmarks[LandmarkIndex.THUMB_TIP]
-        return angleAtVertex(ip, mcp, tip)
+        return angleAtVertex(ip, mcp, tip, aspect)
     }
 
     /**
-     * Computes the Euclidean distance between two 3D points.
+     * Computes the Euclidean distance between two 3D points (x scaled by [aspect]).
      */
-    internal fun distance3D(a: Landmark3D, b: Landmark3D): Float {
-        val dx = a.x - b.x
+    internal fun distance3D(a: Landmark3D, b: Landmark3D, aspect: Float = 1f): Float {
+        if (!a.x.isFinite() || !a.y.isFinite() || !a.z.isFinite() ||
+            !b.x.isFinite() || !b.y.isFinite() || !b.z.isFinite()
+        ) {
+            return Float.NaN
+        }
+        val dx = (a.x - b.x) * aspect
         val dy = a.y - b.y
-        val dz = a.z - b.z
+        val dz = (a.z - b.z) * aspect
         return sqrt(dx * dx + dy * dy + dz * dz)
     }
 
@@ -146,20 +156,26 @@ class FingerExtensionDetector(private val config: GestureEngineConfig) {
      * @param c Second endpoint (C)
      * @return Angle in degrees [0, 180]
      */
-    internal fun angleAtVertex(vertex: Landmark3D, a: Landmark3D, c: Landmark3D): Float {
-        val baX = a.x - vertex.x
+    internal fun angleAtVertex(vertex: Landmark3D, a: Landmark3D, c: Landmark3D, aspect: Float = 1f): Float {
+        if (!vertex.x.isFinite() || !vertex.y.isFinite() || !vertex.z.isFinite() ||
+            !a.x.isFinite() || !a.y.isFinite() || !a.z.isFinite() ||
+            !c.x.isFinite() || !c.y.isFinite() || !c.z.isFinite()
+        ) {
+            return 0f
+        }
+        val baX = (a.x - vertex.x) * aspect
         val baY = a.y - vertex.y
-        val baZ = a.z - vertex.z
+        val baZ = (a.z - vertex.z) * aspect
 
-        val bcX = c.x - vertex.x
+        val bcX = (c.x - vertex.x) * aspect
         val bcY = c.y - vertex.y
-        val bcZ = c.z - vertex.z
+        val bcZ = (c.z - vertex.z) * aspect
 
         val dot = baX * bcX + baY * bcY + baZ * bcZ
         val magBA = sqrt(baX * baX + baY * baY + baZ * baZ)
         val magBC = sqrt(bcX * bcX + bcY * bcY + bcZ * bcZ)
 
-        if (magBA < EPSILON || magBC < EPSILON) return 0f
+        if (!magBA.isFinite() || !magBC.isFinite() || magBA < EPSILON || magBC < EPSILON) return 0f
 
         val cosAngle = (dot / (magBA * magBC)).coerceIn(-1f, 1f)
         return acosToDeg(cosAngle).toFloat()

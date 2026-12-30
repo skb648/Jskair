@@ -16,6 +16,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
@@ -28,6 +29,8 @@ object RuntimeHealthMonitor {
     private const val COMPONENT = "RuntimeHealthMonitor"
     private const val FRAME_STALE_MS = 2_500L
 
+    @Volatile
+    private var monitorScope: CoroutineScope? = null
     @Volatile
     private var job: Job? = null
 
@@ -43,8 +46,8 @@ object RuntimeHealthMonitor {
                 application,
                 AccessibilityServiceEntryPoint::class.java,
             )
-            entryPoint.handTracker() to entryPoint.settingsRepository()
-        } catch (error: Throwable) {
+            Triple(entryPoint.handTracker(), entryPoint.faceTracker(), entryPoint.settingsRepository())
+        } catch (error: Exception) {
             StageLog.failure(
                 StageLog.Stage.DI_INIT,
                 COMPONENT,
@@ -55,13 +58,14 @@ object RuntimeHealthMonitor {
             return
         }
 
-        val handTracker = dependencies.first
-        val settingsRepository = dependencies.second
+        val (handTracker, faceTracker, settingsRepository) = dependencies
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CrashGuard.handler)
+        monitorScope = scope
 
         job = scope.launchGuarded("$COMPONENT sampling", restart = true) {
-            val latestFrameMs = AtomicLong(0L)
-            val currentPrefs = AtomicReference(UserPreferences())
+            val latestHandFrameMs = AtomicLong(0L)
+            val latestFaceFrameMs = AtomicLong(0L)
+            val currentPrefs = AtomicReference<UserPreferences?>(null)
 
             // These collectors run as supervised, guarded children. A corrupt or
             // temporarily failing upstream flow is logged and retried with bounded
@@ -74,20 +78,35 @@ object RuntimeHealthMonitor {
 
             launchGuarded("$COMPONENT hand-frame collector", restart = true) {
                 handTracker.handFrames.collect {
-                    latestFrameMs.set(SystemClock.elapsedRealtime())
+                    latestHandFrameMs.set(SystemClock.elapsedRealtime())
+                }
+            }
+
+            launchGuarded("$COMPONENT face-frame collector", restart = true) {
+                faceTracker.gazePoints.collect {
+                    latestFaceFrameMs.set(SystemClock.elapsedRealtime())
                 }
             }
 
             while (isActive) {
                 try {
                     val prefs = currentPrefs.get()
+                    if (prefs == null) {
+                        delay(250L)
+                        continue
+                    }
                     val service = CameraService.serviceState.value
                     val accessibility = GestureControlAccessibilityService.isConnected.value
-                    val trackerReady = handTracker.isInitialized()
-                    val lastFrame = latestFrameMs.get()
+                    val nowMs = SystemClock.elapsedRealtime()
+                    val handReady = handTracker.isInitialized()
+                    val faceReady = faceTracker.isInitialized()
+                    val trackerReady = if (prefs.eyeTrackingEnabled) (faceReady || handReady) else handReady
+                    val lastHand = latestHandFrameMs.get()
+                    val lastFace = latestFaceFrameMs.get()
+                    val lastFrame = if (prefs.eyeTrackingEnabled) maxOf(lastHand, lastFace) else lastHand
                     val freshFrames = service.isRunning &&
                         lastFrame > 0L &&
-                        SystemClock.elapsedRealtime() - lastFrame <= FRAME_STALE_MS
+                        nowMs - lastFrame <= FRAME_STALE_MS
 
                     val reason = when {
                         !prefs.gesturesEnabled -> null
@@ -109,10 +128,11 @@ object RuntimeHealthMonitor {
                         handTrackerReady = trackerReady,
                         freshFrames = freshFrames,
                         reason = reason,
+                        clearReason = reason == null,
                     )
                 } catch (cancelled: CancellationException) {
                     throw cancelled
-                } catch (error: Throwable) {
+                } catch (error: Exception) {
                     // Keep monitoring after a single bad snapshot; the service's
                     // own lifecycle and tracking logic remain independent of this UI signal.
                     CrashGuard.report("$COMPONENT snapshot", error)
@@ -128,6 +148,8 @@ object RuntimeHealthMonitor {
     fun stop() {
         job?.cancel()
         job = null
+        monitorScope?.cancel()
+        monitorScope = null
         RuntimeHealth.reset()
     }
 }

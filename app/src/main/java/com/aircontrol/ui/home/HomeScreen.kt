@@ -52,7 +52,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,6 +74,8 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aircontrol.BuildConfig
 import com.aircontrol.R
+import com.aircontrol.accessibility.GestureAction
+import com.aircontrol.accessibility.displayNameRes
 import com.aircontrol.permissions.MissingPermission
 import com.aircontrol.ui.Dimens
 import com.aircontrol.ui.components.AnimatedPowerButton
@@ -81,11 +83,6 @@ import com.aircontrol.ui.components.BiometricHandHud
 import com.aircontrol.ui.components.CursorLatencyArenaCard
 import com.aircontrol.ui.components.HandPresenceIndicator
 import com.aircontrol.ui.components.LivePipelineTelemetryHud
-import com.aircontrol.ui.theme.ElectricBlue
-import com.aircontrol.ui.theme.ErrorRed
-import com.aircontrol.ui.theme.SuccessGreen
-import com.aircontrol.ui.theme.TextSecondary
-import com.aircontrol.ui.theme.WarningOrange
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -96,6 +93,7 @@ fun HomeScreen(
     onNavigateToOnboarding: () -> Unit,
     onNavigateToDebug: () -> Unit,
     onNavigateToCustomGesture: () -> Unit = {},
+    onNavigateToGazeCalibration: () -> Unit = {},
     viewModel: HomeViewModel = hiltViewModel(),
 ) {
     val preferences by viewModel.userPreferences.collectAsStateWithLifecycle()
@@ -108,12 +106,23 @@ fun HomeScreen(
     val engineState by viewModel.engineState.collectAsStateWithLifecycle()
     val currentPose by viewModel.currentPose.collectAsStateWithLifecycle()
     val pinchProximity by viewModel.pinchProximity.collectAsStateWithLifecycle()
-    val lastActionLabel by viewModel.lastActionLabel.collectAsStateWithLifecycle()
+    val lastActionRaw by viewModel.lastActionLabel.collectAsStateWithLifecycle()
+    val lastActionLabel = GestureAction.entries
+        .firstOrNull { it.name == lastActionRaw }
+        ?.let { stringResource(it.displayNameRes()) }
+        ?: lastActionRaw.replace('_', ' ')
+    val thermalStatus by viewModel.thermalStatus.collectAsStateWithLifecycle()
     val gazeTracking by viewModel.gazeTracking.collectAsStateWithLifecycle()
     val liveTelemetry by viewModel.liveTelemetry.collectAsStateWithLifecycle()
     val cursorState by viewModel.cursorState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
+    val tickHaptic: () -> Unit = {
+        if (preferences.hapticFeedback) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    }
+    val pressHaptic: () -> Unit = {
+        if (preferences.hapticFeedback) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+    }
 
     LaunchedEffect(Unit) {
         viewModel.refreshPermissions()
@@ -126,15 +135,18 @@ fun HomeScreen(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         if (!granted) {
-            context.startActivity(
-                Intent(
-                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                    Uri.parse("package:${context.packageName}"),
-                ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) },
-            )
+            runCatching {
+                context.startActivity(
+                    Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:${context.packageName}"),
+                    ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) },
+                )
+            }
         }
     }
 
+    val settingsCd = stringResource(R.string.content_description_settings)
     Scaffold(
         topBar = {
             TopAppBar(
@@ -147,11 +159,11 @@ fun HomeScreen(
                 actions = {
                     IconButton(
                         onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            pressHaptic()
                             onNavigateToSettings()
                         },
                         modifier = Modifier.semantics {
-                            contentDescription = "Settings"
+                            contentDescription = settingsCd
                         },
                     ) {
                         Icon(
@@ -188,30 +200,34 @@ fun HomeScreen(
                         PermissionWarningCard(
                             missingPermission = missing,
                             onFixClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                tickHaptic()
                                 when (missing) {
                                     MissingPermission.CAMERA -> {
                                         cameraPermissionLauncher.launch(android.Manifest.permission.CAMERA)
                                     }
                                     MissingPermission.ACCESSIBILITY -> {
-                                        context.startActivity(
-                                            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                            },
-                                        )
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                },
+                                            )
+                                        }
                                     }
                                     MissingPermission.NOTIFICATIONS -> {
-                                        context.startActivity(
-                                            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                                                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                            },
-                                        )
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                },
+                                            )
+                                        }
                                     }
                                 }
                             },
                             onReRunOnboarding = {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                pressHaptic()
                                 onNavigateToOnboarding()
                             },
                         )
@@ -253,6 +269,49 @@ fun HomeScreen(
                 }
             }
 
+            // === Thermal Warning Banner ===
+            val thermalWarningRes = when (thermalStatus) {
+                com.aircontrol.tracking.ThermalStatus.MODERATE -> R.string.home_thermal_warning_moderate
+                com.aircontrol.tracking.ThermalStatus.SEVERE -> R.string.home_thermal_warning_severe
+                com.aircontrol.tracking.ThermalStatus.CRITICAL -> R.string.home_thermal_warning_critical
+                else -> null
+            }
+            AnimatedVisibility(
+                visible = thermalWarningRes != null,
+                enter = fadeIn() + slideInVertically(),
+                exit = fadeOut() + slideOutVertically(),
+            ) {
+                if (thermalWarningRes != null) {
+                    val warnColor = if (thermalStatus == com.aircontrol.tracking.ThermalStatus.CRITICAL) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.tertiary
+                    }
+                    Column {
+                        Card(
+                            modifier = Modifier.fillMaxWidth().animateContentSize(),
+                            colors = CardDefaults.cardColors(containerColor = warnColor.copy(alpha = 0.14f)),
+                            shape = RoundedCornerShape(Dimens.cardCornerRadius),
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(Dimens.paddingMedium)) {
+                                Text(
+                                    text = stringResource(R.string.home_thermal_warning_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = warnColor,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = stringResource(thermalWarningRes),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(Dimens.spacing12))
+                    }
+                }
+            }
+
             // === Hero Status Card ===
             Card(
                 modifier = Modifier
@@ -274,7 +333,7 @@ fun HomeScreen(
                         isActive = serviceState == ServiceState.ACTIVE,
                         isPaused = serviceState == ServiceState.PAUSED,
                         onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            pressHaptic()
                             // Fix (verified critical #1): a PAUSED tap promised
                             // "tap to resume" but passed shouldEnable=false,
                             // which fully STOPPED tracking. PAUSED now resumes
@@ -288,12 +347,12 @@ fun HomeScreen(
                             ServiceState.PAUSED -> stringResource(R.string.home_power_paused_cd)
                             ServiceState.OFF -> stringResource(R.string.home_power_off_cd)
                         },
+                        reducedMotion = preferences.reducedMotion,
                     )
 
                     // Fix (audit #23): Enabled vs Ready — say whether the gaze
-                    // pipeline actually sees a face, so "ON but cursor still"
-                    // is self-explanatory instead of looking broken.
-                    if (preferences.eyeTrackingEnabled && preferences.gesturesEnabled) {
+                    // pipeline actually sees a face, only while tracking is active.
+                    if (preferences.eyeTrackingEnabled && preferences.gesturesEnabled && serviceState == ServiceState.ACTIVE) {
                         Text(
                             text = stringResource(
                                 if (gazeTracking) R.string.home_gaze_ready else R.string.home_gaze_waiting,
@@ -316,9 +375,9 @@ fun HomeScreen(
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = when (serviceState) {
-                            ServiceState.ACTIVE -> SuccessGreen
-                            ServiceState.PAUSED -> WarningOrange
-                            ServiceState.OFF -> ErrorRed
+                            ServiceState.ACTIVE -> MaterialTheme.colorScheme.secondary
+                            ServiceState.PAUSED -> MaterialTheme.colorScheme.tertiary
+                            ServiceState.OFF -> MaterialTheme.colorScheme.error
                         },
                     )
 
@@ -330,17 +389,20 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(Dimens.spacing8),
                     ) {
                         HandPresenceIndicator(
-                            handDetected = handDetected,
+                            handDetected = handDetected && serviceState == ServiceState.ACTIVE,
+                            activeColor = MaterialTheme.colorScheme.secondary,
+                            reducedMotion = preferences.reducedMotion,
                         )
                         Text(
                             text = when {
                                 serviceState == ServiceState.OFF -> stringResource(R.string.home_service_inactive)
-                                handDetected -> stringResource(R.string.home_hand_detected)
                                 serviceState == ServiceState.PAUSED -> stringResource(R.string.home_status_paused)
+                                handDetected -> stringResource(R.string.home_hand_detected)
+                                preferences.eyeTrackingEnabled && gazeTracking -> stringResource(R.string.home_eye_mode_no_hand)
                                 else -> stringResource(R.string.home_no_hand)
                             },
                             style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
 
@@ -379,6 +441,7 @@ fun HomeScreen(
                         pinchProximity = pinchProximity,
                         lastActionLabel = lastActionLabel,
                         hudHeight = 165.dp,
+                        reducedMotion = preferences.reducedMotion,
                     )
                 }
             }
@@ -386,7 +449,7 @@ fun HomeScreen(
             Spacer(modifier = Modifier.height(Dimens.spacing16))
 
             // === Collapsible Pro HUD & Latency Arena (clean default Home screen) ===
-            var showDiagnostics by remember { mutableStateOf(false) }
+            var showDiagnostics by rememberSaveable { mutableStateOf(false) }
             Card(
                 onClick = { showDiagnostics = !showDiagnostics },
                 modifier = Modifier.fillMaxWidth(),
@@ -432,13 +495,15 @@ fun HomeScreen(
                         telemetry = liveTelemetry,
                         selectedProfile = preferences.cursorResponseProfile,
                         onSelectProfile = { profile ->
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            tickHaptic()
                             viewModel.updateCursorResponseProfile(profile)
                         },
                     )
                     Spacer(modifier = Modifier.height(Dimens.spacing16))
                     CursorLatencyArenaCard(
                         cursorState = cursorState,
+                        reducedMotion = preferences.reducedMotion,
+                        hapticEnabled = preferences.hapticFeedback,
                     )
                 }
             }
@@ -455,7 +520,7 @@ fun HomeScreen(
                     label = stringResource(R.string.home_cursor_mode),
                     enabled = preferences.cursorEnabled,
                     onToggle = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        tickHaptic()
                         viewModel.toggleCursorMode(it)
                     },
                     modifier = Modifier.weight(1f),
@@ -465,7 +530,7 @@ fun HomeScreen(
                     label = stringResource(R.string.home_haptics),
                     enabled = preferences.hapticFeedback,
                     onToggle = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        tickHaptic()
                         viewModel.toggleHapticFeedback(it)
                     },
                     modifier = Modifier.weight(1f),
@@ -475,7 +540,7 @@ fun HomeScreen(
                     label = stringResource(R.string.home_battery_saver),
                     enabled = preferences.batterySaver,
                     onToggle = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        tickHaptic()
                         viewModel.toggleBatterySaver(it)
                     },
                     modifier = Modifier.weight(1f),
@@ -487,7 +552,7 @@ fun HomeScreen(
             // === Action Buttons ===
             FilledTonalButton(
                 onClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    pressHaptic()
                     onNavigateToGestureMap()
                 },
                 modifier = Modifier
@@ -517,7 +582,7 @@ fun HomeScreen(
 
             FilledTonalButton(
                 onClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    pressHaptic()
                     onNavigateToCalibration()
                 },
                 modifier = Modifier
@@ -543,10 +608,44 @@ fun HomeScreen(
                 )
             }
 
+            if (preferences.eyeTrackingEnabled) {
+                Spacer(modifier = Modifier.height(Dimens.spacing12))
+                FilledTonalButton(
+                    onClick = {
+                        pressHaptic()
+                        onNavigateToGazeCalibration()
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(Dimens.buttonHeight),
+                    shape = RoundedCornerShape(Dimens.buttonCornerRadius),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Mouse,
+                        contentDescription = null,
+                        modifier = Modifier.size(Dimens.iconMedium),
+                    )
+                    Spacer(modifier = Modifier.width(Dimens.spacing8))
+                    Text(
+                        text = stringResource(R.string.home_open_gaze_calibration),
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Spacer(modifier = Modifier.weight(1f))
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
             if (BuildConfig.DEBUG) {
                 Spacer(modifier = Modifier.height(Dimens.spacing12))
                 FilledTonalButton(
-                    onClick = onNavigateToDebug,
+                    onClick = {
+                        pressHaptic()
+                        onNavigateToDebug()
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(Dimens.buttonHeight),
@@ -565,7 +664,10 @@ fun HomeScreen(
             Spacer(modifier = Modifier.height(Dimens.spacing12))
 
             FilledTonalButton(
-                onClick = onNavigateToCustomGesture,
+                onClick = {
+                    pressHaptic()
+                    onNavigateToCustomGesture()
+                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(Dimens.buttonHeight),
@@ -611,7 +713,7 @@ private fun StatChip(
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = TextSecondary,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
@@ -624,6 +726,8 @@ private fun QuickToggleCard(
     onToggle: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
     val onLabel = stringResource(R.string.state_on)
     val offLabel = stringResource(R.string.state_off)
     Card(
@@ -638,7 +742,7 @@ private fun QuickToggleCard(
             },
         colors = CardDefaults.cardColors(
             containerColor = if (enabled) {
-                ElectricBlue.copy(alpha = 0.12f)
+                primaryColor.copy(alpha = 0.12f)
             } else {
                 MaterialTheme.colorScheme.surface
             },
@@ -655,21 +759,21 @@ private fun QuickToggleCard(
             Icon(
                 imageVector = icon,
                 contentDescription = null, // decorative: label below provides TalkBack
-                tint = if (enabled) ElectricBlue else TextSecondary,
+                tint = if (enabled) primaryColor else mutedColor,
                 modifier = Modifier.size(Dimens.iconMedium),
             )
             Spacer(modifier = Modifier.height(Dimens.spacing4))
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
-                color = if (enabled) ElectricBlue else TextSecondary,
+                color = if (enabled) primaryColor else mutedColor,
             )
             Spacer(modifier = Modifier.height(Dimens.spacing4))
             Box(
                 modifier = Modifier
                     .size(6.dp)
                     .clip(CircleShape)
-                    .background(if (enabled) ElectricBlue else MaterialTheme.colorScheme.outlineVariant),
+                    .background(if (enabled) primaryColor else MaterialTheme.colorScheme.outlineVariant),
             )
         }
     }
@@ -697,8 +801,8 @@ private fun PermissionWarningCard(
     // red as a missing camera made a fresh install look broken at the exact moment
     // the user is deciding whether the app works.
     val accentColor = when (missingPermission) {
-        MissingPermission.NOTIFICATIONS -> WarningOrange
-        else -> ErrorRed
+        MissingPermission.NOTIFICATIONS -> MaterialTheme.colorScheme.tertiary
+        else -> MaterialTheme.colorScheme.error
     }
 
     Card(
@@ -753,10 +857,11 @@ private fun PermissionWarningCard(
     }
 }
 
+@Composable
 private fun formatUptime(seconds: Long): String {
     return when {
-        seconds < 60 -> "${seconds}s"
-        seconds < 3600 -> "${seconds / 60}m ${seconds % 60}s"
-        else -> "${seconds / 3600}h ${seconds % 3600 / 60}m"
+        seconds < 60 -> stringResource(R.string.uptime_seconds, seconds)
+        seconds < 3600 -> stringResource(R.string.uptime_minutes_seconds, seconds / 60, seconds % 60)
+        else -> stringResource(R.string.uptime_hours_minutes, seconds / 3600, seconds % 3600 / 60)
     }
 }

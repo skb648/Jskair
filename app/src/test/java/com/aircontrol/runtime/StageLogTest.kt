@@ -52,7 +52,7 @@ class StageLogTest {
         assertEquals("GestureControlAccessibilityService", record.component)
         assertEquals(1234L, record.elapsedRealtimeMs)
         assertEquals(
-            "SERVICE_CONNECTED OK component=GestureControlAccessibilityService detail=onServiceConnected",
+            "t=1234ms SERVICE_CONNECTED OK component=GestureControlAccessibilityService detail=onServiceConnected",
             record.format(),
         )
     }
@@ -68,7 +68,7 @@ class StageLogTest {
         assertEquals("java.lang.IllegalStateException", record.errorClass)
         assertEquals("Hilt component not ready", record.errorMessage)
         assertEquals(
-            "DI_INIT FAIL component=CameraService detail=attempt=2 error=java.lang.IllegalStateException: Hilt component not ready",
+            "t=1234ms DI_INIT FAIL component=CameraService detail=attempt=2 error=java.lang.IllegalStateException: Hilt component not ready",
             record.format(),
         )
     }
@@ -81,7 +81,7 @@ class StageLogTest {
         assertFalse(record.ok)
         assertNull(record.errorClass)
         assertEquals(
-            "HAND_TRACKER_INIT FAIL component=HandTrackerImpl detail=hand_landmarker.task not readable from assets",
+            "t=1234ms HAND_TRACKER_INIT FAIL component=HandTrackerImpl detail=hand_landmarker.task not readable from assets",
             record.format(),
         )
     }

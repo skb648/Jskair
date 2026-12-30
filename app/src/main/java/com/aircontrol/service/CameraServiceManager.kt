@@ -51,6 +51,14 @@ class CameraServiceManager @Inject constructor(
     @Volatile
     var autoReviveEnabled: Boolean = true
 
+    enum class StartResult {
+        STARTED,
+        ALREADY_ACTIVE,
+        MISSING_PERMISSION,
+        KEYGUARD_LOCKED,
+        FAILED,
+    }
+
     /**
      * Starts the camera tracking foreground service.
      * Safe to call multiple times — guards preconditions before issuing
@@ -58,16 +66,21 @@ class CameraServiceManager @Inject constructor(
      * foreground-service start token.
      */
     fun startTracking() {
+        startTrackingWithResult()
+    }
+
+    /** Same as [startTracking], returning whether the foreground start was issued. */
+    fun startTrackingWithResult(): StartResult {
         if (ContextCompat.checkSelfPermission(appContext, Manifest.permission.CAMERA)
             != PackageManager.PERMISSION_GRANTED
         ) {
             Timber.w("Skipping CameraService start: CAMERA permission not granted")
-            return
+            return StartResult.MISSING_PERMISSION
         }
         val km = appContext.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
         if (km?.isKeyguardLocked == true) {
             Timber.i("Skipping CameraService start: device keyguard is locked")
-            return
+            return StartResult.KEYGUARD_LOCKED
         }
         val state = CameraService.serviceState.value
         if (state.desiredTrackingEnabled && !state.isPaused && state.actualState in setOf(
@@ -77,16 +90,18 @@ class CameraServiceManager @Inject constructor(
             )
         ) {
             Timber.d("CameraService already active (%s); skipping duplicate startForegroundService", state.actualState)
-            return
+            return StartResult.ALREADY_ACTIVE
         }
-        runCatching {
+        return runCatching {
             val intent = Intent(appContext, CameraService::class.java).apply {
                 action = CameraService.ACTION_START
             }
             ContextCompat.startForegroundService(appContext, intent)
             Timber.i("Camera tracking foreground service start requested")
-        }.onFailure { error ->
+            StartResult.STARTED
+        }.getOrElse { error ->
             Timber.e(error, "Failed to start CameraService")
+            StartResult.FAILED
         }
     }
 

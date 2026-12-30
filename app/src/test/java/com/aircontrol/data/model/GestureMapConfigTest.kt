@@ -106,7 +106,7 @@ class GestureMapConfigTest {
     // ========== migrate() - same version returns same config ==========
 
     @Test
-    fun `migrate with current version returns same config`() {
+    fun `migrate with current version repairs missing defaults and preserves customizations`() {
         val original = GestureMapConfig(
             schemaVersion = GestureMapConfig.CURRENT_SCHEMA_VERSION,
             entries = listOf(
@@ -114,7 +114,9 @@ class GestureMapConfigTest {
             ),
         )
         val migrated = GestureMapConfig.migrate(original)
-        assertEquals(original, migrated)
+        assertEquals(GestureMapConfig.defaultEntries().size, migrated.entries.size)
+        assertEquals(GestureAction.BACK, migrated.entries.find { it.key == "swipe_left" }?.action)
+        assertEquals(GestureAction.TAP, migrated.entries.find { it.key == "pose_pinch" }?.action)
     }
 
     @Test

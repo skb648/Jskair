@@ -76,10 +76,13 @@ data class UserPreferences(
     // calibration model. Empty string = not calibrated. Takes priority over
     // [gazeCalibration] when present and loadable.
     val personalizedGazeCalibration: String = "",
-    // Zero-latency cursor motion profile (INSTANT default for zero-lag live response).
+    // Adaptive cursor motion profile (BALANCED default for smooth, responsive control).
     val cursorResponseProfile: CursorResponseProfile = CursorResponseProfile.BALANCED,
     // Auto GPU hardware acceleration with safe CPU fallback.
     val gpuAccelerationEnabled: Boolean = false,
+    // When enabled, sync analysis cadence directly to the negotiated camera sensor FPS
+    // (eliminating 24-on-30 frame-skip judder) when unthrottled and active.
+    val autoFpsMatch: Boolean = false,
 ) {
     /**
      * Legacy name for the smoothing slider. The stored key is `cursor_speed` for

@@ -12,10 +12,14 @@ JSON=$(find "$M" -name 'json-*.jar' | head -1)
 OUT=/var/tmp/eye-bench
 rm -rf "$OUT"; mkdir -p "$OUT"
 [ -x "$KOTLINC" ] || { echo "run: bash tools/provision.sh"; exit 2; }
-GAZE=$(for f in FaceLandmarkFrame EyeFeatureExtractor HeadPoseEstimator HeadPoseNormalizer \
+[ -n "$CO" ] && [ -f "$CO" ] || { echo "missing kotlinx-coroutines-core-jvm jar under $M"; exit 2; }
+[ -n "$JSON" ] && [ -f "$JSON" ] || { echo "missing json jar under $M"; exit 2; }
+GAZE=()
+for f in FaceLandmarkFrame EyeFeatureExtractor HeadPoseEstimator HeadPoseNormalizer \
         GazeCalibrationFeatureVector GazeCalibration PersonalizedGazeCalibration \
         PersonalizedGazeCalibrationSerializer OneEuroFilter EmaFilter BlinkDetector \
-        GazeSmoothingMetrics RawIrisGaze GazeEligibility GazeJumpPolicy GazeDiagnostics; do
-        echo "$REPO/app/src/main/java/com/aircontrol/tracking/$f.kt"; done)
-KOTLIN_HOME=$TOOLS/kotlinc "$KOTLINC" -nowarn -cp "$CO:$JSON" -d "$OUT" $GAZE "$REPO/tools/eye-bench/EyeBench.kt"
+        GazeSmoothingMetrics GazeCoordinateContract GazeEligibilityPolicy GazeJumpPolicy GazeDiagnostics; do
+        GAZE+=("$REPO/app/src/main/java/com/aircontrol/tracking/$f.kt")
+done
+KOTLIN_HOME="$TOOLS/kotlinc" "$KOTLINC" -nowarn -cp "$CO:$JSON" -d "$OUT" "${GAZE[@]}" "$REPO/tools/eye-bench/EyeBench.kt"
 java -XX:+UseSerialGC -Xms256m -Xmx512m -cp "$TOOLS/kotlinc/lib/kotlin-stdlib.jar:$CO:$JSON:$OUT" com.aircontrol.bench.EyeBenchKt

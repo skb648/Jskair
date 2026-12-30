@@ -87,6 +87,18 @@ class LatestWinsTransportTest {
     }
 
     @Test
+    fun `reset clears awaitingFrame immediately without waiting for consume`() {
+        val f = Fixture()
+        f.transport.publish("a")
+        assertTrue(f.transport.stats().awaitingFrame)
+        f.transport.reset()
+        assertFalse("C2: reset must clear frameScheduled so cursor cannot freeze", f.transport.stats().awaitingFrame)
+        f.transport.publish("b")
+        assertEquals("publish after reset must schedule even without an intervening consume", 2, f.schedules.get())
+        assertEquals("b", f.transport.consume())
+    }
+
+    @Test
     fun `a failed schedule does not wedge the transport`() {
         val f = Fixture()
         f.failNextSchedule = true

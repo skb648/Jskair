@@ -29,13 +29,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.launch
 import timber.log.Timber
 import java.lang.ref.WeakReference
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -89,9 +88,12 @@ class ActionDispatcher @Inject constructor(
     )
     val dispatchedEvents: SharedFlow<String> = _dispatchedEvents.asSharedFlow()
 
+    private val stateLock = Any()
     private var serviceScope: CoroutineScope? = null
     private val settingsJobs = mutableListOf<Job>()
+    @Volatile
     private var accessibilityServiceRef = WeakReference<AccessibilityService>(null)
+    @Volatile
     private var audioManager: AudioManager? = null
     @Volatile
     private var currentPreferences = UserPreferences()
@@ -109,18 +111,16 @@ class ActionDispatcher @Inject constructor(
         private const val TAP_DURATION_MS = 45L
         private const val LONG_PRESS_DURATION_MS = 500L
         private const val DOUBLE_TAP_GAP_MS = 100L
-        private const val DOUBLE_TAP_WINDOW_MS = 500L
         private const val INTENTIONAL_PINCH_HOLD_MS = 80L
         private const val MIN_MOVING_PINCH_VELOCITY = 0.55f
         private const val MAX_MOVING_PINCH_VELOCITY = 1.10f
         private const val TAP_PATH_DISPLACEMENT_PX = 3f
-        private const val DRAG_STEP_DURATION_MS = 28L
-        private const val DRAG_END_DURATION_MS = 120L
+        private const val DRAG_STEP_DURATION_MS = 52L
+        private const val DRAG_END_DURATION_MS = 24L
         private const val HAPTIC_TICK_MS = 15L
         private const val MAX_DRAG_STEP_FRACTION = 0.22f
         private const val DRAG_START_SLOP_FRACTION = 0.025f
         private const val MIN_DRAG_START_SLOP_PX = 12f
-        private const val MIN_DRAG_VELOCITY_PX_MS = 0.10f
 
         const val KEY_SWIPE_LEFT = "swipe_left"
         const val KEY_SWIPE_RIGHT = "swipe_right"
@@ -153,7 +153,8 @@ class ActionDispatcher @Inject constructor(
         const val TOP_DEAD_ZONE = 0.06f
         const val TOP_DEAD_ZONE_SIT_BACK = 0.03f
 
-        private fun pointerGainFactor(): Float = 0.5f + cursorGain.coerceIn(0f, 1f)
+        // Keep [0, 1] fully reachable even at cursorGain=0 (1.0x); higher gain speeds reach up to 1.75x.
+        private fun pointerGainFactor(): Float = 1.0f + cursorGain.coerceIn(0f, 1f) * 0.75f
 
         fun normalizeDirect(norm: Float, screenDim: Int): Float =
             if (screenDim <= 0 || !norm.isFinite()) 0f else norm.coerceIn(0f, 1f) * screenDim
@@ -184,13 +185,9 @@ class ActionDispatcher @Inject constructor(
             val clamped = normY.coerceIn(0f, 1f)
             val mapped = ((clamped - topDeadZone) / active).coerceIn(0f, 1f)
             val accelerated = applyEdgeAcceleration(mapped)
-            val aspectCorrection = if (screenWidth > 0 && screenHeight > screenWidth) {
-                val aspect = screenHeight.toFloat() / screenWidth.toFloat()
-                (1.5f / aspect).coerceIn(0.72f, 1.0f)
-            } else {
-                1.0f
-            }
-            val amplified = 0.5f + (accelerated - 0.5f) * pointerGainFactor() * aspectCorrection
+            // Keep full [0, 1] vertical reach on portrait phones (previously an
+            // aspectCorrection factor shrunk Y to ~[0.14, 0.86] at default gain).
+            val amplified = 0.5f + (accelerated - 0.5f) * pointerGainFactor()
             return amplified.coerceIn(0f, 1f) * screenHeight
         }
 
@@ -227,14 +224,31 @@ class ActionDispatcher @Inject constructor(
             dy: Float,
             screenWidth: Int,
             screenHeight: Int,
+            distanceScale: Float = 1f,
         ): FloatArray {
             val w = screenWidth.toFloat().coerceAtLeast(1f)
             val h = screenHeight.toFloat().coerceAtLeast(1f)
+            val scale = if (distanceScale.isFinite()) distanceScale.coerceIn(0.65f, 1.55f) else 1f
             val startX = x.coerceIn(w * SCROLL_START_MIN_X, w * (1f - SCROLL_START_MIN_X))
             val startY = y.coerceIn(h * SCROLL_START_MIN_Y, h * SCROLL_START_MAX_Y)
-            val endX = (startX + dx * w * 0.40f).coerceIn(w * 0.08f, w * 0.92f)
-            val endY = (startY + dy * h * 0.42f).coerceIn(h * 0.12f, h * 0.85f)
+            val endX = (startX + dx * w * 0.40f * scale).coerceIn(w * 0.06f, w * 0.94f)
+            val endY = (startY + dy * h * 0.42f * scale).coerceIn(h * 0.10f, h * 0.88f)
             return floatArrayOf(startX, startY, endX, endY)
+        }
+
+        /**
+         * Maps swipe peak velocity (palm-widths/sec) to (distanceScale, durationMs) so
+         * gentle flicks nudge smoothly and fast flicks carry brisk momentum.
+         * Returns (1.0f, SCROLL_DURATION_MS) when velocity is absent/invalid.
+         */
+        internal fun computeScrollPhysics(peakVelocity: Float): Pair<Float, Long> {
+            if (!peakVelocity.isFinite() || peakVelocity <= 0f) {
+                return 1f to SCROLL_DURATION_MS
+            }
+            val t = ((peakVelocity - 1.5f) / 5.0f).coerceIn(0f, 1f)
+            val distanceScale = 0.82f + t * 0.63f // 0.82x gentle .. 1.45x fast flick
+            val durationMs = (215f - t * 90f).toLong().coerceIn(120L, 240L) // 215ms .. 125ms
+            return distanceScale to durationMs
         }
 
         /** Moves a touch-down point out of the system Back/Home/notification gesture zones. */
@@ -293,8 +307,12 @@ class ActionDispatcher @Inject constructor(
     }
 
     private var lastDragStroke: GestureDescription.StrokeDescription? = null
+    @Volatile private var dragStrokeGen = 0L
+    @Volatile private var dragStrokeStartedAtMs = 0L
     @Volatile private var isDragging = false
+    val isDragActive: Boolean get() = isDragging
     @Volatile private var wasEverDraggingThisPinch = false
+    @Volatile private var dragCancelledThisPinch = false
     @Volatile private var lastDragEndMs = 0L
     @Volatile private var dragCurrentX = 0f
     @Volatile private var dragCurrentY = 0f
@@ -307,9 +325,6 @@ class ActionDispatcher @Inject constructor(
     @Volatile private var pinchStartPixelY = 0f
     @Volatile private var pinchLastX = 0f
     @Volatile private var pinchLastY = 0f
-    @Volatile private var lastTapDispatchMs = 0L
-    @Volatile private var pendingSecondTap = false
-    @Volatile private var pendingSecondTapJob: Job? = null
 
     init {
         gestureMapRef.set(buildDefaultMap())
@@ -318,45 +333,61 @@ class ActionDispatcher @Inject constructor(
     fun getGestureMap(): Map<String, GestureAction> = HashMap(gestureMap)
 
     fun updateGestureAction(key: String, action: GestureAction) {
-        gestureMap[key] = action
+        gestureMapRef.updateAndGet { existing ->
+            val copy = ConcurrentHashMap(existing ?: buildDefaultMap())
+            copy[key] = action
+            copy
+        }
     }
 
     fun attachService(service: AccessibilityService) {
-        accessibilityServiceRef = WeakReference(service)
-        audioManager = service.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-        settingsJobs.forEach { it.cancel() }
-        settingsJobs.clear()
-        serviceScope?.cancel()
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CrashGuard.handler)
-        serviceScope = scope
-        settingsJobs.add(scope.launchGuarded("dispatcher settings", restart = true) {
-            settingsRepository.userPreferences.collectGuarded("dispatcher settings") { prefs ->
-                currentPreferences = prefs
-            }
-        })
-        settingsJobs.add(scope.launchGuarded("gesture map", restart = true) {
-            settingsRepository.gestureMapConfig.collectGuarded("gesture map") { config ->
-                val newMap = buildDefaultMap()
-                config.entries.forEach { entry -> newMap[entry.key] = entry.action }
-                gestureMapRef.set(newMap)
-            }
-        })
-        settingsJobs.add(scope.launchGuarded("custom gestures", restart = true) {
-            settingsRepository.customGestures.collectGuarded("custom gestures") { gestures ->
-                customGesturesList = gestures.filter { it.isEnabled }
-            }
-        })
+        val oldScope: CoroutineScope?
+        val oldJobs: List<Job>
+        synchronized(stateLock) {
+            accessibilityServiceRef = WeakReference(service)
+            audioManager = service.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            oldJobs = settingsJobs.toList()
+            settingsJobs.clear()
+            oldScope = serviceScope
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CrashGuard.handler)
+            serviceScope = scope
+            settingsJobs.add(scope.launchGuarded("dispatcher settings", restart = true) {
+                settingsRepository.userPreferences.collectGuarded("dispatcher settings") { prefs ->
+                    currentPreferences = prefs
+                }
+            })
+            settingsJobs.add(scope.launchGuarded("gesture map", restart = true) {
+                settingsRepository.gestureMapConfig.collectGuarded("gesture map") { config ->
+                    val newMap = buildDefaultMap()
+                    config.entries.forEach { entry -> newMap[entry.key] = entry.action }
+                    gestureMapRef.set(newMap)
+                }
+            })
+            settingsJobs.add(scope.launchGuarded("custom gestures", restart = true) {
+                settingsRepository.customGestures.collectGuarded("custom gestures") { gestures ->
+                    customGesturesList = gestures.filter { it.isEnabled }
+                }
+            })
+        }
+        oldJobs.forEach { it.cancel() }
+        oldScope?.cancel()
     }
 
     fun detachService() {
-        settingsJobs.forEach { it.cancel() }
-        settingsJobs.clear()
-        serviceScope?.cancel()
-        serviceScope = null
+        val oldScope: CoroutineScope?
+        val oldJobs: List<Job>
+        synchronized(stateLock) {
+            oldJobs = settingsJobs.toList()
+            settingsJobs.clear()
+            oldScope = serviceScope
+            serviceScope = null
+            accessibilityServiceRef.clear()
+            audioManager = null
+        }
+        oldJobs.forEach { it.cancel() }
+        oldScope?.cancel()
         resetTransientGestureState()
         tapOwnership.reset()
-        accessibilityServiceRef.clear()
-        audioManager = null
     }
 
     /**
@@ -369,20 +400,22 @@ class ActionDispatcher @Inject constructor(
         Timber.i("Cancelling active drag because the input service is stopping")
         resetDragState()
         wasEverDraggingThisPinch = false
-        pendingSecondTapJob?.cancel()
-        pendingSecondTapJob = null
+        dragCancelledThisPinch = false
     }
 
     fun resetTransientGestureState() {
-        pendingSecondTapJob?.cancel()
-        pendingSecondTapJob = null
-        pendingSecondTap = false
-        lastTapDispatchMs = 0L
-        lastDragStroke = null
+        synchronized(stateLock) {
+            dragStrokeGen++
+            lastDragStroke = null
+            dragStrokeStartedAtMs = 0L
+        }
         isDragging = false
         wasEverDraggingThisPinch = false
+        dragCancelledThisPinch = false
         pinchIsDrag = false
         pinchStartTimeMs = 0L
+        pinchStartX = 0f
+        pinchStartY = 0f
         pinchStartVelocity = 0f
         pinchStartPixelX = 0f
         pinchStartPixelY = 0f
@@ -410,17 +443,39 @@ class ActionDispatcher @Inject constructor(
         screenHeight: Int,
         fromGaze: Boolean = false,
     ): Boolean {
-        if (engineState != GestureEngineState.ARMED && engineState != GestureEngineState.EXECUTING) {
+        val isActivePinchMoveOrEnd = event is GestureEvent.Pinch &&
+            (event.phase == PinchPhase.MOVE || event.phase == PinchPhase.END)
+        val allowCooldownPinch = engineState == GestureEngineState.COOLDOWN && isActivePinchMoveOrEnd
+        if (engineState != GestureEngineState.ARMED &&
+            engineState != GestureEngineState.EXECUTING &&
+            !allowCooldownPinch
+        ) {
             if (event is GestureEvent.Pinch && event.phase == PinchPhase.START) {
+                if (!actionAllowed(GestureAction.TAP)) return false
                 pinchStartTimeMs = nowMonotonicMs()
                 pinchStartX = cursorX
                 pinchStartY = cursorY
+                pinchStartVelocity = event.velocity
                 pinchStartPixelX = mapCursorX(cursorX, screenWidth, fromGaze)
                 pinchStartPixelY = mapCursorY(cursorY, screenHeight, fromGaze, screenWidth)
                 pinchLastX = pinchStartPixelX
                 pinchLastY = pinchStartPixelY
                 pinchIsDrag = false
                 wasEverDraggingThisPinch = false
+                dragCancelledThisPinch = false
+            } else if (event is GestureEvent.Pinch && event.phase == PinchPhase.END &&
+                (isDragging || wasEverDraggingThisPinch || dragCancelledThisPinch)
+            ) {
+                // Always lift an active drag stroke cleanly even if hand left frame or cooled down.
+                val service = accessibilityServiceRef.get()
+                val hadService = service != null
+                if (isDragging && service != null) {
+                    finishDragStroke(service, dragCurrentX, dragCurrentY, screenWidth, screenHeight)
+                }
+                wasEverDraggingThisPinch = false
+                dragCancelledThisPinch = false
+                resetDragState()
+                return hadService
             } else if (engineState == GestureEngineState.COOLDOWN) {
                 reportBlocked(BlockReason.GESTURE_COOLDOWN)
             }
@@ -431,12 +486,14 @@ class ActionDispatcher @Inject constructor(
         if (event is GestureEvent.Pinch) {
             when (event.phase) {
                 PinchPhase.START -> {
+                    if (!actionAllowed(GestureAction.TAP)) return false
                     pinchStartTimeMs = nowMonotonicMs()
                     pinchStartX = cursorX
                     pinchStartY = cursorY
                     pinchStartVelocity = event.velocity
                     pinchIsDrag = false
                     wasEverDraggingThisPinch = false
+                    dragCancelledThisPinch = false
                     pinchStartPixelX = mapCursorX(cursorX, screenWidth, fromGaze)
                     pinchStartPixelY = mapCursorY(cursorY, screenHeight, fromGaze, screenWidth)
                     pinchLastX = pinchStartPixelX
@@ -444,9 +501,8 @@ class ActionDispatcher @Inject constructor(
                     return true
                 }
                 PinchPhase.MOVE -> {
-                    if (service == null) return false
-                    val customPinchHold = matchCustomGesture(Pose.PINCH)
-                    val action = customPinchHold ?: gestureMap[KEY_POSE_PINCH_HOLD] ?: GestureAction.DRAG
+                    if (service == null || dragCancelledThisPinch) return false
+                    val action = gestureMap[KEY_POSE_PINCH_HOLD] ?: GestureAction.DRAG
                     if (!actionAllowed(action)) return false
                     val targetX = mapCursorX(cursorX, screenWidth, fromGaze)
                     val targetY = mapCursorY(cursorY, screenHeight, fromGaze, screenWidth)
@@ -459,8 +515,6 @@ class ActionDispatcher @Inject constructor(
                             val dy = targetY - pinchStartPixelY
                             val dist = kotlin.math.sqrt(dx * dx + dy * dy)
                             if (dist < slop) return true
-                            val elapsedMs = nowMonotonicMs() - pinchStartTimeMs
-                            if (elapsedMs > 200L && (dist / elapsedMs) < MIN_DRAG_VELOCITY_PX_MS) return true
                         }
                         return dispatchDrag(service, targetX, targetY, screenWidth, screenHeight)
                     }
@@ -468,10 +522,20 @@ class ActionDispatcher @Inject constructor(
                 }
                 PinchPhase.END -> {
                     val now = nowMonotonicMs()
-                    if (isDragging || wasEverDraggingThisPinch || (now - lastDragEndMs < 250L)) {
+                    if (isDragging || wasEverDraggingThisPinch || dragCancelledThisPinch) {
+                        val hadService = service != null
+                        if (isDragging && service != null) {
+                            // Lift cleanly in place at dragCurrentX/Y — never drag backward toward start.
+                            finishDragStroke(service, dragCurrentX, dragCurrentY, screenWidth, screenHeight)
+                        }
                         wasEverDraggingThisPinch = false
+                        dragCancelledThisPinch = false
                         resetDragState()
-                        return true
+                        return hadService
+                    }
+                    // Suppress immediate accidental re-tap right after a drag without extending the window.
+                    if (lastDragEndMs > 0L && (now - lastDragEndMs) in 0L until 200L) {
+                        return false
                     }
                     if (service == null) return false
                     val holdDurationMs = now - pinchStartTimeMs
@@ -481,7 +545,8 @@ class ActionDispatcher @Inject constructor(
                     }
                     val customPinchAction = matchCustomGesture(Pose.PINCH)
                     val baseAction = customPinchAction ?: gestureMap[KEY_POSE_PINCH] ?: GestureAction.TAP
-                    val action = if (baseAction == GestureAction.TAP && holdDurationMs >= LONG_PRESS_DURATION_MS) {
+                    val configuredLongPressMs = currentPreferences.holdDuration.coerceIn(200, 2000).toLong()
+                    val action = if (baseAction == GestureAction.TAP && holdDurationMs >= configuredLongPressMs) {
                         GestureAction.LONG_PRESS
                     } else {
                         baseAction
@@ -501,7 +566,12 @@ class ActionDispatcher @Inject constructor(
         val action = when (event) {
             is GestureEvent.Swipe -> {
                 val mapped = gestureMap[swipeKey(event.direction)]
-                if (cursorY < 0.10f &&
+                val mappedScreenYNorm = if (screenHeight > 0) {
+                    mapCursorY(cursorY, screenHeight, fromGaze, screenWidth) / screenHeight.toFloat()
+                } else {
+                    cursorY
+                }
+                if (mappedScreenYNorm < 0.08f &&
                     event.direction == com.aircontrol.gesture.model.SwipeDirection.DOWN &&
                     mapped == GestureAction.SCROLL_DOWN
                 ) {
@@ -531,8 +601,17 @@ class ActionDispatcher @Inject constructor(
             else -> currentPose
         }
 
+        val swipeVelocity = if (event is GestureEvent.Swipe) event.velocity else 0f
         if (!actionAllowed(action)) return false
-        return executeAction(action, cursorX, cursorY, screenWidth, screenHeight, fromGaze)
+        return executeAction(
+            action = action,
+            cursorX = cursorX,
+            cursorY = cursorY,
+            screenWidth = screenWidth,
+            screenHeight = screenHeight,
+            fromGaze = fromGaze,
+            scrollVelocity = swipeVelocity,
+        )
     }
 
     private fun mapCursorX(cursorX: Float, screenWidth: Int, fromGaze: Boolean): Float =
@@ -540,6 +619,13 @@ class ActionDispatcher @Inject constructor(
 
     private fun mapCursorY(cursorY: Float, screenHeight: Int, fromGaze: Boolean, screenWidth: Int = 0): Float =
         if (fromGaze) normalizeDirect(cursorY, screenHeight) else normalizeToScreenY(cursorY, screenHeight, screenWidth)
+
+    private fun clampScreenPoint(x: Float, y: Float, screenWidth: Int, screenHeight: Int): Pair<Float, Float>? {
+        if (!x.isFinite() || !y.isFinite() || screenWidth <= 0 || screenHeight <= 0) return null
+        val maxX = (screenWidth - 1f).coerceAtLeast(1f)
+        val maxY = (screenHeight - 1f).coerceAtLeast(1f)
+        return x.coerceIn(1f, maxX) to y.coerceIn(1f, maxY)
+    }
 
     private fun executeAction(
         action: GestureAction,
@@ -550,6 +636,7 @@ class ActionDispatcher @Inject constructor(
         fromGaze: Boolean = false,
         overridePixelX: Float? = null,
         overridePixelY: Float? = null,
+        scrollVelocity: Float = 0f,
     ): Boolean {
         // Defensive second check closes the race where a setup-flow suppression
         // starts between dispatch()'s policy check and execution of the Android
@@ -561,10 +648,10 @@ class ActionDispatcher @Inject constructor(
 
         return when (action) {
             GestureAction.NONE -> false
-            GestureAction.SCROLL_UP -> dispatchScroll(service, targetPixelX, targetPixelY, 0f, -1f, screenWidth, screenHeight)
-            GestureAction.SCROLL_DOWN -> dispatchScroll(service, targetPixelX, targetPixelY, 0f, 1f, screenWidth, screenHeight)
-            GestureAction.SCROLL_LEFT -> dispatchScroll(service, targetPixelX, targetPixelY, -1f, 0f, screenWidth, screenHeight)
-            GestureAction.SCROLL_RIGHT -> dispatchScroll(service, targetPixelX, targetPixelY, 1f, 0f, screenWidth, screenHeight)
+            GestureAction.SCROLL_UP -> dispatchScroll(service, targetPixelX, targetPixelY, 0f, -1f, screenWidth, screenHeight, scrollVelocity)
+            GestureAction.SCROLL_DOWN -> dispatchScroll(service, targetPixelX, targetPixelY, 0f, 1f, screenWidth, screenHeight, scrollVelocity)
+            GestureAction.SCROLL_LEFT -> dispatchScroll(service, targetPixelX, targetPixelY, -1f, 0f, screenWidth, screenHeight, scrollVelocity)
+            GestureAction.SCROLL_RIGHT -> dispatchScroll(service, targetPixelX, targetPixelY, 1f, 0f, screenWidth, screenHeight, scrollVelocity)
             GestureAction.BACK -> performGlobalAction(service, AccessibilityService.GLOBAL_ACTION_BACK, GestureAction.BACK)
             GestureAction.HOME -> performGlobalAction(service, AccessibilityService.GLOBAL_ACTION_HOME, GestureAction.HOME)
             GestureAction.RECENTS -> performGlobalAction(service, AccessibilityService.GLOBAL_ACTION_RECENTS, GestureAction.RECENTS)
@@ -587,15 +674,24 @@ class ActionDispatcher @Inject constructor(
                 }
                 performGlobalAction(service, AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN, GestureAction.LOCK_SCREEN)
             }
-            GestureAction.TAP -> if (acquireTapOwnership(TAP_OWNER_HAND)) dispatchTap(service, targetPixelX, targetPixelY) else {
+            GestureAction.TAP -> if (acquireTapOwnership(TAP_OWNER_HAND)) {
+                dispatchTap(service, targetPixelX, targetPixelY, screenWidth, screenHeight)
+            } else {
                 reportBlocked(BlockReason.ANOTHER_MODALITY_ACTED)
-                true
+                false
             }
-            GestureAction.DOUBLE_TAP -> if (acquireTapOwnership(TAP_OWNER_HAND)) dispatchDoubleTap(service, targetPixelX, targetPixelY) else {
+            GestureAction.DOUBLE_TAP -> if (acquireTapOwnership(TAP_OWNER_HAND)) {
+                dispatchDoubleTap(service, targetPixelX, targetPixelY, screenWidth, screenHeight)
+            } else {
                 reportBlocked(BlockReason.ANOTHER_MODALITY_ACTED)
-                true
+                false
             }
-            GestureAction.LONG_PRESS -> dispatchLongPress(service, targetPixelX, targetPixelY)
+            GestureAction.LONG_PRESS -> if (acquireTapOwnership(TAP_OWNER_HAND)) {
+                dispatchLongPress(service, targetPixelX, targetPixelY, screenWidth, screenHeight)
+            } else {
+                reportBlocked(BlockReason.ANOTHER_MODALITY_ACTED)
+                false
+            }
             GestureAction.DRAG -> dispatchDrag(service, targetPixelX, targetPixelY, screenWidth, screenHeight)
         }
     }
@@ -612,11 +708,11 @@ class ActionDispatcher @Inject constructor(
         if (!actionAllowed(GestureAction.TAP)) return false
         if (!acquireTapOwnership(TAP_OWNER_BLINK)) {
             reportBlocked(BlockReason.ANOTHER_MODALITY_ACTED)
-            return true
+            return false
         }
         val pxX = normalizeDirect(normX, screenWidth)
         val pxY = normalizeDirect(normY, screenHeight)
-        return dispatchTap(service, pxX, pxY)
+        return dispatchTap(service, pxX, pxY, screenWidth, screenHeight)
     }
 
     fun dispatchDwellTap(normX: Float, normY: Float, screenWidth: Int, screenHeight: Int, fromGaze: Boolean = false): Boolean {
@@ -627,11 +723,11 @@ class ActionDispatcher @Inject constructor(
         if (!actionAllowed(GestureAction.TAP)) return false
         if (!acquireTapOwnership(if (fromGaze) TAP_OWNER_GAZE_DWELL else TAP_OWNER_HAND_DWELL)) {
             reportBlocked(BlockReason.ANOTHER_MODALITY_ACTED)
-            return true
+            return false
         }
         val pxX = if (fromGaze) normalizeDirect(normX, screenWidth) else normalizeToScreenX(normX, screenWidth)
         val pxY = if (fromGaze) normalizeDirect(normY, screenHeight) else normalizeToScreenY(normY, screenHeight, screenWidth)
-        return dispatchTap(service, pxX, pxY)
+        return dispatchTap(service, pxX, pxY, screenWidth, screenHeight)
     }
 
     private fun isAccidentalMovingPinch(startVelocity: Float, holdDurationMs: Long): Boolean {
@@ -678,98 +774,194 @@ class ActionDispatcher @Inject constructor(
         return success
     }
 
-    private fun dispatchTap(service: AccessibilityService, x: Float, y: Float): Boolean {
-        val path = Path().apply { moveTo(x.coerceAtLeast(1f), y.coerceAtLeast(1f)) }
+    private fun dispatchTap(service: AccessibilityService, x: Float, y: Float, screenWidth: Int, screenHeight: Int): Boolean {
+        val (cx, cy) = clampScreenPoint(x, y, screenWidth, screenHeight) ?: return false
+        val path = Path().apply { moveTo(cx, cy) }
         return submitGesture(service, GestureDescription.Builder().addStroke(
             GestureDescription.StrokeDescription(path, 0, TAP_DURATION_MS)
         ).build(), GestureAction.TAP)
     }
 
-    private fun dispatchDoubleTap(service: AccessibilityService, x: Float, y: Float): Boolean {
-        val now = nowMonotonicMs()
-        if (pendingSecondTap && now - lastTapDispatchMs <= DOUBLE_TAP_WINDOW_MS) {
-            pendingSecondTapJob?.cancel()
-            pendingSecondTap = false
-            return dispatchTap(service, x, y)
-        }
-        lastTapDispatchMs = now
-        pendingSecondTap = true
-        pendingSecondTapJob?.cancel()
-        pendingSecondTapJob = serviceScope?.launch {
-            delay(DOUBLE_TAP_WINDOW_MS)
-            pendingSecondTap = false
-        }
-        return dispatchTap(service, x, y)
+    private fun dispatchDoubleTap(service: AccessibilityService, x: Float, y: Float, screenWidth: Int, screenHeight: Int): Boolean {
+        val (cx, cy) = clampScreenPoint(x, y, screenWidth, screenHeight) ?: return false
+        val firstPath = Path().apply { moveTo(cx, cy) }
+        val secondPath = Path().apply { moveTo(cx, cy) }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(firstPath, 0L, TAP_DURATION_MS))
+            .addStroke(GestureDescription.StrokeDescription(secondPath, TAP_DURATION_MS + DOUBLE_TAP_GAP_MS, TAP_DURATION_MS))
+            .build()
+        return submitGesture(service, gesture, GestureAction.DOUBLE_TAP)
     }
 
-    private fun dispatchLongPress(service: AccessibilityService, x: Float, y: Float): Boolean {
-        val path = Path().apply { moveTo(x.coerceAtLeast(1f), y.coerceAtLeast(1f)) }
+    private fun dispatchLongPress(service: AccessibilityService, x: Float, y: Float, screenWidth: Int, screenHeight: Int): Boolean {
+        val (cx, cy) = clampScreenPoint(x, y, screenWidth, screenHeight) ?: return false
+        val path = Path().apply { moveTo(cx, cy) }
         return submitGesture(service, GestureDescription.Builder().addStroke(
             GestureDescription.StrokeDescription(path, 0, LONG_PRESS_DURATION_MS)
         ).build(), GestureAction.LONG_PRESS)
     }
 
-    private fun dispatchScroll(service: AccessibilityService, x: Float, y: Float, dx: Float, dy: Float, screenWidth: Int, screenHeight: Int): Boolean {
+    private fun dispatchScroll(
+        service: AccessibilityService,
+        x: Float,
+        y: Float,
+        dx: Float,
+        dy: Float,
+        screenWidth: Int,
+        screenHeight: Int,
+        peakVelocity: Float = 0f,
+    ): Boolean {
+        if (!x.isFinite() || !y.isFinite() || screenWidth <= 0 || screenHeight <= 0) return false
         val mult = if (invertScrollDirection) -1f else 1f
         val effectiveDx = dx * mult
         val effectiveDy = dy * mult
-        val p = safeScrollPath(x, y, effectiveDx, effectiveDy, screenWidth, screenHeight)
+        val (distanceScale, durationMs) = computeScrollPhysics(peakVelocity)
+        val p = safeScrollPath(x, y, effectiveDx, effectiveDy, screenWidth, screenHeight, distanceScale)
         val path = Path().apply {
             moveTo(p[0], p[1])
             lineTo(p[2], p[3])
         }
+        val logicalAction = when {
+            effectiveDx > 0f -> GestureAction.SCROLL_RIGHT
+            effectiveDx < 0f -> GestureAction.SCROLL_LEFT
+            effectiveDy > 0f -> GestureAction.SCROLL_DOWN
+            else -> GestureAction.SCROLL_UP
+        }
         return submitGesture(
             service,
             GestureDescription.Builder().addStroke(
-                GestureDescription.StrokeDescription(path, 0, SCROLL_DURATION_MS)
+                GestureDescription.StrokeDescription(path, 0, durationMs)
             ).build(),
-            if (effectiveDx > 0) GestureAction.SCROLL_RIGHT else if (effectiveDx < 0) GestureAction.SCROLL_LEFT else if (effectiveDy > 0) GestureAction.SCROLL_DOWN else GestureAction.SCROLL_UP,
+            logicalAction,
         )
     }
 
+    private fun finishDragStroke(
+        service: AccessibilityService,
+        x: Float,
+        y: Float,
+        screenWidth: Int,
+        screenHeight: Int,
+    ) {
+        val prevStroke: GestureDescription.StrokeDescription?
+        val gen: Long
+        synchronized(stateLock) {
+            prevStroke = lastDragStroke
+            gen = dragStrokeGen
+        }
+        val lift = clampScreenPoint(dragCurrentX, dragCurrentY, screenWidth, screenHeight)
+            ?: clampScreenPoint(x, y, screenWidth, screenHeight)
+            ?: return
+        if (prevStroke != null) {
+            // Stationary lift at current drag position prevents reverse velocity fling (snap-back).
+            val path = Path().apply {
+                moveTo(lift.first, lift.second)
+            }
+            runCatching {
+                val endStroke = prevStroke.continueStroke(path, 0L, DRAG_END_DURATION_MS, false)
+                submitGesture(
+                    service,
+                    GestureDescription.Builder().addStroke(endStroke).build(),
+                    GestureAction.DRAG,
+                    expectedDragGen = gen,
+                )
+            }
+        }
+    }
+
     private fun dispatchDrag(service: AccessibilityService, x: Float, y: Float, screenWidth: Int, screenHeight: Int): Boolean {
-        wasEverDraggingThisPinch = true
+        val (cx, cy) = clampScreenPoint(x, y, screenWidth, screenHeight) ?: return false
+        val now = nowMonotonicMs()
         if (!isDragging) {
             // A drag that starts inside the system gesture zone is read by Android as
             // Back (left/right edge) or Home (bottom edge). Start it just inside the zone.
             val density = runCatching { service.resources.displayMetrics.density }.getOrDefault(2.75f)
-            val start = safeGestureStart(x, y, screenWidth, screenHeight, density)
-            val path = Path().apply { moveTo(start[0], start[1]) }
-            lastDragStroke = GestureDescription.StrokeDescription(path, 0, DRAG_STEP_DURATION_MS, true)
-            isDragging = submitGesture(service, GestureDescription.Builder().addStroke(lastDragStroke!!).build(), GestureAction.DRAG)
-            dragCurrentX = start[0]
-            dragCurrentY = start[1]
-            pinchStartTimeMs = nowMonotonicMs()
-            pinchStartX = start[0]
-            pinchStartY = start[1]
-            pinchIsDrag = isDragging
-            return isDragging
+            val start = safeGestureStart(cx, cy, screenWidth, screenHeight, density)
+            val clampedStart = clampScreenPoint(start[0], start[1], screenWidth, screenHeight) ?: return false
+            val path = Path().apply { moveTo(clampedStart.first, clampedStart.second) }
+            val startStroke = GestureDescription.StrokeDescription(path, 0, DRAG_STEP_DURATION_MS, true)
+            val gen = synchronized(stateLock) {
+                dragStrokeGen++
+                dragStrokeGen
+            }
+            val submitted = submitGesture(
+                service,
+                GestureDescription.Builder().addStroke(startStroke).build(),
+                GestureAction.DRAG,
+                expectedDragGen = gen,
+            )
+            if (submitted) {
+                synchronized(stateLock) {
+                    if (gen == dragStrokeGen) {
+                        lastDragStroke = startStroke
+                        dragStrokeStartedAtMs = now
+                    }
+                }
+                isDragging = true
+                wasEverDraggingThisPinch = true
+                dragCurrentX = clampedStart.first
+                dragCurrentY = clampedStart.second
+                pinchStartTimeMs = now
+                pinchIsDrag = true
+            }
+            return submitted
         }
+
+        val maxStrokeMs = runCatching { GestureDescription.getMaxGestureDuration() }.getOrDefault(60_000L)
+        if (dragStrokeStartedAtMs > 0L && now - dragStrokeStartedAtMs + DRAG_STEP_DURATION_MS + DRAG_END_DURATION_MS >= maxStrokeMs) {
+            finishDragStroke(service, dragCurrentX, dragCurrentY, screenWidth, screenHeight)
+            resetDragState()
+            return true
+        }
+
         val maxStepX = screenSafeStep(screenWidth.toFloat())
         val maxStepY = screenSafeStep(screenHeight.toFloat())
-        val deltaX = (x - dragCurrentX).coerceIn(-maxStepX, maxStepX)
-        val deltaY = (y - dragCurrentY).coerceIn(-maxStepY, maxStepY)
+        val deltaX = (cx - dragCurrentX).coerceIn(-maxStepX, maxStepX)
+        val deltaY = (cy - dragCurrentY).coerceIn(-maxStepY, maxStepY)
         if (deltaX == 0f && deltaY == 0f) return true
-        val nextX = dragCurrentX + deltaX
-        val nextY = dragCurrentY + deltaY
+        val (nextX, nextY) = clampScreenPoint(dragCurrentX + deltaX, dragCurrentY + deltaY, screenWidth, screenHeight) ?: return false
         val path = Path().apply {
             moveTo(dragCurrentX, dragCurrentY)
             lineTo(nextX, nextY)
         }
-        val nextStroke = lastDragStroke?.continueStroke(path, 0L, DRAG_STEP_DURATION_MS, true)
+        val prevStroke: GestureDescription.StrokeDescription?
+        val gen: Long
+        synchronized(stateLock) {
+            prevStroke = lastDragStroke
+            gen = dragStrokeGen
+        }
+        val nextStroke = prevStroke?.continueStroke(path, 0L, DRAG_STEP_DURATION_MS, true)
             ?: GestureDescription.StrokeDescription(path, 0, DRAG_STEP_DURATION_MS, true)
-        val submitted = submitGesture(service, GestureDescription.Builder().addStroke(nextStroke).build(), GestureAction.DRAG)
+        val submitted = submitGesture(
+            service,
+            GestureDescription.Builder().addStroke(nextStroke).build(),
+            GestureAction.DRAG,
+            expectedDragGen = gen,
+        )
         if (submitted) {
-            lastDragStroke = nextStroke
+            synchronized(stateLock) {
+                if (gen == dragStrokeGen) {
+                    lastDragStroke = nextStroke
+                    if (prevStroke == null) dragStrokeStartedAtMs = now
+                }
+            }
             dragCurrentX = nextX
             dragCurrentY = nextY
+            wasEverDraggingThisPinch = true
+        } else {
+            resetDragState()
         }
         return submitted
     }
 
     private fun screenSafeStep(screenWidth: Float): Float = screenWidth * MAX_DRAG_STEP_FRACTION
 
-    private fun submitGesture(service: AccessibilityService, gesture: GestureDescription, action: GestureAction): Boolean {
+    private fun submitGesture(
+        service: AccessibilityService,
+        gesture: GestureDescription,
+        action: GestureAction,
+        expectedDragGen: Long? = null,
+    ): Boolean {
         return try {
             service.dispatchGesture(gesture, object : AccessibilityService.GestureResultCallback() {
                 override fun onCompleted(gestureDescription: GestureDescription?) {
@@ -779,19 +971,31 @@ class ActionDispatcher @Inject constructor(
 
                 override fun onCancelled(gestureDescription: GestureDescription?) {
                     Timber.w("Gesture cancelled: %s", action)
-                    if (action != GestureAction.DRAG) reportBlocked(BlockReason.PROTECTED_SCREEN_BLOCKED)
-                    if (action == GestureAction.DRAG) resetDragState()
+                    if (action != GestureAction.DRAG) {
+                        reportBlocked(BlockReason.PROTECTED_SCREEN_BLOCKED)
+                    } else if (expectedDragGen == null || expectedDragGen == dragStrokeGen) {
+                        if (isDragging || wasEverDraggingThisPinch) {
+                            dragCancelledThisPinch = true
+                        }
+                        resetDragState()
+                    }
                 }
             }, null)
         } catch (e: Throwable) {
             Timber.e(e, "dispatchGesture failed: %s", action)
-            if (action == GestureAction.DRAG) resetDragState()
+            if (action == GestureAction.DRAG && (expectedDragGen == null || expectedDragGen == dragStrokeGen)) {
+                resetDragState()
+            }
             false
         }
     }
 
     private fun resetDragState() {
-        lastDragStroke = null
+        synchronized(stateLock) {
+            dragStrokeGen++
+            lastDragStroke = null
+            dragStrokeStartedAtMs = 0L
+        }
         isDragging = false
         pinchIsDrag = false
         pinchStartTimeMs = 0L
@@ -801,8 +1005,9 @@ class ActionDispatcher @Inject constructor(
     private fun pressMediaPlayPause(): Boolean {
         val audio = audioManager ?: return false
         return try {
-            audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE))
-            audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE))
+            val eventTime = SystemClock.uptimeMillis()
+            audio.dispatchMediaKeyEvent(KeyEvent(eventTime, eventTime, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, 0))
+            audio.dispatchMediaKeyEvent(KeyEvent(eventTime, eventTime, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, 0))
             _dispatchedEvents.tryEmit(GestureAction.MEDIA_PLAY_PAUSE.name)
             onGestureDispatched?.invoke(GestureAction.MEDIA_PLAY_PAUSE.name)
             true
@@ -843,6 +1048,6 @@ class ActionDispatcher @Inject constructor(
         Pose.VICTORY -> KEY_POSE_VICTORY
         Pose.THUMB_UP -> KEY_POSE_THUMB_UP
         Pose.THUMB_DOWN -> KEY_POSE_THUMB_DOWN
-        else -> "pose_${pose.name.lowercase()}"
+        else -> "pose_${pose.name.lowercase(Locale.ROOT)}"
     }
 }

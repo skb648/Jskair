@@ -305,15 +305,15 @@ class GestureEngineTest {
     // ========== False-positive rejection ==========
 
     @Test
-    fun `random hand motion produces zero gesture events when DISARMED`() {
-        // Generate 100 frames of random hand positions
-        var eventCount = 0
-        val collectedEvents = mutableListOf<GestureEvent>()
+    fun `random hand motion produces zero gesture events when DISARMED`() = runTest {
+        val events = mutableListOf<GestureEvent>()
+        val job = launch { engine.gestureEvents.toList(events) }
+        runCurrent()
 
-        // Use synchronous collection
+        val seeded = java.util.Random(42L)
         var ts = 100L
         repeat(100) {
-            val randomLandmarks = generateRandomLandmarks()
+            val randomLandmarks = generateRandomLandmarks(seeded)
             val input = HandInput(
                 landmarks = randomLandmarks,
                 handedness = Handedness.RIGHT,
@@ -323,11 +323,13 @@ class GestureEngineTest {
             engine.processFrame(input)
             ts += 33L
         }
+        runCurrent()
 
-        // When DISARMED, no gesture events should fire
-        // (only cursor events if the system armed, which random motion shouldn't do consistently)
-        // The engine should stay DISARMED because random motion won't produce a stable open palm
-        // for the arming duration
+        assertEquals(GestureEngineState.DISARMED, engine.engineState.value)
+        assertFalse("Random motion must not trigger Swipe", events.any { it is GestureEvent.Swipe })
+        assertFalse("Random motion must not trigger PoseTriggered", events.any { it is GestureEvent.PoseTriggered })
+        assertFalse("Random motion must not trigger Pinch", events.any { it is GestureEvent.Pinch })
+        job.cancel()
     }
 
     @Test
@@ -488,9 +490,8 @@ class GestureEngineTest {
      * Generates 21 random landmarks that simulate random hand motion.
      * This should NOT produce any consistent gesture.
      */
-    private fun generateRandomLandmarks(): List<Landmark3D> {
+    private fun generateRandomLandmarks(random: java.util.Random = java.util.Random()): List<Landmark3D> {
         val wrist = Landmark3D(0.5f, 0.8f, 0f)
-        val random = java.util.Random()
         return (0 until 21).map { i ->
             if (i == 0) wrist
             else Landmark3D(

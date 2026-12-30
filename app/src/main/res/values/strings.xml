@@ -113,11 +113,13 @@
     <string name="settings_hand_preference">Hand Preference</string>
     <string name="settings_analysis_fps">Analysis FPS</string>
     <string name="settings_analysis_fps_value">%d FPS</string>
+    <string name="settings_auto_fps_match">Match Sensor FPS (Smooth)</string>
+    <string name="settings_auto_fps_match_subtitle">Sync directly to your camera frame rate to eliminate 24-on-30 micro-stutter</string>
     <string name="settings_cursor_enabled">Cursor Enabled</string>
     <string name="settings_haptic_feedback">Haptic Feedback</string>
     <string name="settings_cursor_speed">Cursor Smoothing</string>
     <string name="settings_cursor_smoothing_hint">Higher keeps the dot steadier, lower makes it react faster</string>
-    <string name="settings_hold_duration">Hold Duration (pinch before drag)</string>
+    <string name="settings_hold_duration">Hold Duration (long press &amp; drag)</string>
     <string name="settings_battery_saver">Battery Saver</string>
     <string name="settings_start_on_boot">Boot Resume Prompt</string>
     <string name="settings_status_pill">Status Pill</string>
@@ -172,7 +174,7 @@
     <string name="calibration_test_fist">Fist</string>
     <string name="calibration_test_pinch">Pinch</string>
     <string name="calibration_complete">Calibration Complete</string>
-    <string name="calibration_complete_hint">Your personal thresholds have been saved. You can re-run calibration anytime from Settings.</string>
+    <string name="calibration_complete_hint">Your personal thresholds have been saved. You can re-run calibration anytime from Home.</string>
     <string name="calibration_simulate_complete">Simulate Complete</string>
     <string name="calibration_hand_size">Hand Size</string>
     <string name="calibration_pinch_distance">Pinch Distance</string>
@@ -194,11 +196,12 @@
     <string name="gaze_calibration_ready_title">Ready when you are</string>
     <string name="gaze_calibration_ready_body">Sit comfortably, hold the phone at a normal distance and look at dot %1$d of %2$d. Tap Start when you are settled — the session never starts by itself.</string>
     <string name="gaze_calibration_start_button">Start calibration</string>
-    <string name="gaze_calibration_quality">Fit quality: ~%1$d%% of screen error (lower is better)</string>
+    <string name="gaze_calibration_quality">Fit error: ~%1$d%% of screen (under 8%% is great)</string>
     <string name="gaze_calibration_look_at">Look at the highlighted dot (%1$d/%2$d)</string>
     <string name="gaze_calibration_hold_still">Collecting gaze… keep your eyes fixed on the dot</string>
     <string name="gaze_calibration_retry">Retry</string>
     <string name="gaze_calibration_restart">Restart Calibration</string>
+    <string name="gaze_calibration_clear">Reset Saved Calibration</string>
     <string name="gaze_calibration_need_eye_tracking">Eye tracking is not enabled. Turn on "Eye is Mouse" in Settings, then run calibration.</string>
     <string name="gaze_calibration_go_back">Go Back</string>
     <string name="gaze_calibration_calibrated">Calibrated ✓ — tap to re-run</string>
@@ -252,7 +255,7 @@
 
     <!-- Accessibility Service -->
     <string name="accessibility_service_name">AirControl</string>
-    <string name="accessibility_service_description">AirControl uses accessibility to perform gestures on your behalf based on hand tracking. This allows scrolling, navigation, and cursor control without touching the screen. No window content is read.</string>
+    <string name="accessibility_service_description">AirControl uses accessibility to perform gestures on your behalf based on hand tracking. To feel like a native pointer, it may read limited UI metadata under the cursor (window bounds, package name, child count, clickable, editable, and supported click actions) and soft keyboard bounds on-device. Nothing is recorded or transmitted.</string>
 
     <!-- Error toasts -->
     <string name="injection_failed_toast">AirControl failed to start gesture tracking. Please disable and re-enable the accessibility service.</string>
@@ -285,7 +288,9 @@
     <string name="custom_gestures_recording">Recording… hold the shape steady</string>
     <string name="custom_gestures_recorded">✓ Shape recorded — tap to record again</string>
     <string name="custom_gestures_record_failed">Could not capture a stable hand — hold your whole hand in frame with good light, then try again.</string>
-    <string name="custom_gestures_record_will_use">This gesture will use the recorded shape (the pose options above are ignored).</string>
+    <string name="custom_gestures_record_will_use">This gesture will use the recorded shape (pose and direction options are hidden).</string>
+    <string name="custom_gestures_clear_shape">Clear recorded shape</string>
+    <string name="custom_gestures_limit_reached">Maximum of 50 custom gestures reached. Delete one to add more.</string>
     <!-- HID POC: Native HID Mouse (experimental). -->
     <string name="settings_section_native_hid">Experimental</string>
     <string name="settings_native_hid_title">Native HID Mouse (Bluetooth)</string>
@@ -294,7 +299,7 @@
     <string name="settings_native_hid_env">Android API %1$d · HID API %2$s</string>
     <string name="settings_native_hid_api_available">available</string>
     <string name="settings_native_hid_api_unavailable">unavailable</string>
-    <string name="settings_native_hid_connected_hint">Connected — hardware cursor test required: watch the receiver\'s own screen (Jskair draws nothing).</string>
+    <string name="settings_native_hid_connected_hint">Connected — hardware cursor test required: watch the receiver\'s own screen (AirControl draws nothing).</string>
     <string name="settings_native_hid_howto">1) Pair this device with the receiver phone/tablet in Android Bluetooth settings. 2) Tap Refresh paired devices. 3) Tap Connect next to the receiver. 4) Move your open hand — the receiver\'s native cursor moves.</string>
     <string name="settings_native_hid_open_bt">Bluetooth settings</string>
     <string name="settings_native_hid_refresh_hosts">Refresh paired devices</string>
@@ -417,7 +422,7 @@
     <string name="block_reason_face_lost">Face not visible</string>
     <string name="block_reason_blink_too_short">Blink was too quick</string>
     <string name="block_reason_blink_too_long">Eyes were closed too long</string>
-    <string name="block_reason_blink_during_movement">Eyes still moving</string>
+    <string name="block_reason_blink_during_movement">Hold your gaze steady, then blink</string>
     <string name="block_reason_waiting_for_gaze_to_settle">Let your gaze settle</string>
     <string name="block_reason_cursor_not_armed">Cursor not ready yet</string>
     <string name="block_reason_gesture_cooldown">Slow down — still cooling down</string>
@@ -428,6 +433,7 @@
     <string name="block_reason_service_unavailable">Accessibility service unavailable</string>
     <string name="block_reason_pinch_moved_too_fast">Hand moved while pinching — hold a bit steadier</string>
     <string name="block_reason_protected_screen_blocked">Protected screen: gestures blocked by system security</string>
+    <string name="block_reason_dwell_content_changed">Screen updated before tap — dwell cancelled</string>
     <string name="block_reason_generic">Action blocked</string>
 
     <!-- Zero-Latency & Production Enhancements -->
@@ -469,4 +475,86 @@
     <string name="home_diagnostics_subtitle">Live FPS telemetry, response profile switcher, and tap arena</string>
     <string name="settings_advanced_toggle">Advanced Settings</string>
     <string name="settings_advanced_subtitle">GPU acceleration, palm-to-home, scroll rules, and power options</string>
+
+    <!-- Startup error screen -->
+    <string name="error_loading_settings">Could not load your saved settings. You can retry or continue with defaults.</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_continue">Continue</string>
+
+    <!-- Animated power button & HUD -->
+    <string name="power_toggle_default_cd">Power toggle</string>
+    <string name="power_state_active">Active</string>
+    <string name="power_state_paused">Paused</string>
+    <string name="power_state_off">Off</string>
+    <string name="hud_dual_hand_lock">DUAL-HAND LOCK // 2×21-PT</string>
+    <string name="hud_biometric_lock">BIOMETRIC LOCK // 21-PT</string>
+    <string name="hud_scanning_field">SCANNING OPTICAL FIELD</string>
+    <string name="hud_no_target">NO TARGET</string>
+    <string name="hud_raise_hands_hint">Raise your hand in front of the camera</string>
+    <string name="hud_pinch_hands_footer">PINCH: %1$d%%  •  HANDS: %2$d</string>
+    <string name="hud_last_action">LAST: %1$s</string>
+    <string name="hud_state_label">STATE: %1$s</string>
+
+    <!-- Native HID Mouse state labels -->
+    <string name="hid_state_off">Off</string>
+    <string name="hid_state_unsupported">Unsupported</string>
+    <string name="hid_state_available">Bluetooth off</string>
+    <string name="hid_state_registering">Registering…</string>
+    <string name="hid_state_registered">Ready to connect</string>
+    <string name="hid_state_connecting">Connecting…</string>
+    <string name="hid_state_connected">Connected</string>
+    <string name="hid_state_error">Error</string>
+    <string name="status_pill_armed">● ARMED</string>
+    <string name="status_pill_arming">◐ ARMING</string>
+    <string name="status_pill_standby">○ STANDBY</string>
+    <string name="status_pill_paused">⏸ PAUSED</string>
+    <string name="status_pill_action_flash">⚡ %1$s</string>
+    <string name="settings_battery_guard_title">Background Survival Guard</string>
+    <string name="settings_battery_guard_unrestricted">Unrestricted (recommended)</string>
+    <string name="settings_battery_guard_restricted">Optimized — tap to allow background running</string>
+    <string name="oem_battery_hint_samsung">On Samsung One UI: Battery → Unrestricted, and add AirControl to Never sleeping apps.</string>
+    <string name="oem_battery_hint_xiaomi">On Xiaomi HyperOS/MIUI: Enable Autostart and set Battery saver to No restrictions.</string>
+    <string name="oem_battery_hint_vivo">On Vivo: Allow Background power consumption and enable Autostart.</string>
+    <string name="oem_battery_hint_oppo">On Oppo/Realme: Allow Background activity and enable Auto-launch.</string>
+    <string name="oem_battery_hint_oneplus">On OnePlus: Set Battery optimization to Don\'t optimize and allow background activity.</string>
+    <string name="oem_battery_hint_generic">Set AirControl battery usage to Unrestricted so tracking stays reliable in the background.</string>
+    <string name="settings_export_diagnostics">Export Diagnostic Report</string>
+    <string name="settings_export_diagnostics_subtitle">Share offline FPS, latency, delegate, and stage logs (no internet used)</string>
+    <string name="diagnostic_share_failed">Could not open share sheet for diagnostic report</string>
+    <string name="settings_fps_battery_saver_note">Battery saver caps analysis rate to 15 FPS</string>
+    <string name="calibration_done_button">Done</string>
+    <string name="gesture_trigger_swipe_left">Swipe Left</string>
+    <string name="gesture_trigger_swipe_right">Swipe Right</string>
+    <string name="gesture_trigger_swipe_up">Swipe Up</string>
+    <string name="gesture_trigger_swipe_down">Swipe Down</string>
+    <string name="gesture_trigger_pose_pinch">Pinch</string>
+    <string name="gesture_trigger_pose_pointing">Pointing</string>
+    <string name="gesture_trigger_pose_victory">Victory</string>
+    <string name="gesture_trigger_pose_thumb_up">Thumb Up</string>
+    <string name="gesture_trigger_pose_thumb_down">Thumb Down</string>
+    <string name="gesture_trigger_pose_three_fingers">Three Fingers</string>
+    <string name="gesture_trigger_pose_pinch_hold">Pinch Hold (Drag)</string>
+    <string name="gesture_trigger_palm_home">Palm (Hold)</string>
+    <string name="home_thermal_warning_title">Device Warming Up</string>
+    <string name="home_thermal_warning_moderate">Frame rate reduced to help cool your phone.</string>
+    <string name="home_thermal_warning_severe">Running in low-power mode (10 FPS) until temperature drops.</string>
+    <string name="home_thermal_warning_critical">Tracking paused to cool your phone. It will resume automatically.</string>
+    <string name="uptime_seconds">%1$ds</string>
+    <string name="uptime_minutes_seconds">%1$dm %2$ds</string>
+    <string name="uptime_hours_minutes">%1$dh %2$dm</string>
+    <string name="gaze_calibration_clear_title">Reset gaze calibration?</string>
+    <string name="gaze_calibration_clear_body">This removes your saved eye-tracking model and restores default gaze mapping.</string>
+    <string name="gaze_calibration_clear_confirm">Reset</string>
+    <string name="hud_hand_left">LEFT</string>
+    <string name="hud_hand_right">RIGHT</string>
+    <string name="hud_hand_generic">HAND</string>
+    <string name="hud_tag_ptr">[PTR]</string>
+    <string name="hud_tag_hold">[HOLD]</string>
+    <string name="calibration_unmeasured">—</string>
+    <string name="status_pill_eye_active">● EYE ACTIVE</string>
+    <string name="gaze_calibration_head_still_tip">Keep your head still — move only your eyes.</string>
+    <string name="settings_hand_only_note">Hand tracking only</string>
+    <string name="settings_blink_window_dynamic_subtitle">Clicks for blinks between %1$d ms and %2$d ms (lower = faster, higher = fewer accidental clicks)</string>
+    <string name="home_open_gaze_calibration">Calibrate Eye Tracking</string>
+    <string name="home_eye_mode_no_hand">Eye cursor active · show hand for gestures</string>
 </resources>

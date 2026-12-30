@@ -6,6 +6,7 @@
         lint's NewApi check passes without suppression.
     -->
     <style name="Theme.AirControl" parent="Theme.AirControl.Base">
+        <item name="android:windowLightNavigationBar">true</item>
         <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
     </style>
 </resources>

@@ -86,6 +86,22 @@ class CameraRevivePolicyTest {
     }
 
     @Test
+    fun `invisible activity defers cold start when platform requires visible activity`() {
+        assertEquals(
+            CameraRevivePolicy.Decision.DEFER_NOT_VISIBLE,
+            CameraRevivePolicy.decide(
+                gesturesEnabled = true,
+                isTracking = false,
+                keyguardLocked = false,
+                exclusiveCameraUser = false,
+                permissionGranted = true,
+                activityVisible = false,
+                coldStartRequiresVisible = true,
+            ),
+        )
+    }
+
+    @Test
     fun `all preconditions met revives`() {
         assertEquals(CameraRevivePolicy.Decision.REVIVE, decide())
     }

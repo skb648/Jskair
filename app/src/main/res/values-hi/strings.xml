@@ -113,11 +113,13 @@
     <string name="settings_hand_preference">हाथ की प्राथमिकता</string>
     <string name="settings_analysis_fps">विश्लेषण FPS</string>
     <string name="settings_analysis_fps_value">%d FPS</string>
+    <string name="settings_auto_fps_match">सेंसर FPS मैच (स्मूथ)</string>
+    <string name="settings_auto_fps_match_subtitle">माइक्रो-स्टटर कम करने के लिए सीधे कैमरा फ्रेम रेट से सिंक करें</string>
     <string name="settings_cursor_enabled">कर्सर सक्षम</string>
     <string name="settings_haptic_feedback">हैप्टिक फीडबैक</string>
     <string name="settings_cursor_speed">कर्सर स्मूदिंग</string>
     <string name="settings_cursor_smoothing_hint">ज़्यादा होने पर बिंदु स्थिर रहता है, कम होने पर वह तेज़ी से प्रतिक्रिया करता है</string>
-    <string name="settings_hold_duration">होल्ड अवधि (ड्रैग से पहले पिंच)</string>
+    <string name="settings_hold_duration">होल्ड अवधि (लॉन्ग प्रेस और ड्रैग)</string>
     <string name="settings_battery_saver">बैटरी सेवर</string>
     <string name="settings_start_on_boot">रीबूट के बाद रिज़्यूम संकेत</string>
     <string name="settings_status_pill">स्टेटस पिल</string>
@@ -137,7 +139,7 @@
     <string name="settings_section_about">परिचय</string>
     <string name="custom_gestures_title">कस्टम जेस्चर</string>
     <string name="custom_gestures_delete_title">जेस्चर हटाएं?</string>
-    <string name="custom_gestures_delete_body">यह "\"%1$s\"" को स्थायी रूप से हटा देगा और इसे पूर्ववत नहीं किया जा सकता।</string>
+    <string name="custom_gestures_delete_body">यह \"%1$s\" को स्थायी रूप से हटा देगा और इसे पूर्ववत नहीं किया जा सकता।</string>
     <string name="custom_gestures_delete_confirm">हटाएं</string>
     <string name="gesture_name_label">जेस्चर का नाम</string>
     <string name="gesture_description_label">विवरण (वैकल्पिक)</string>
@@ -172,7 +174,7 @@
     <string name="calibration_test_fist">मुट्ठी</string>
     <string name="calibration_test_pinch">पिंच</string>
     <string name="calibration_complete">कैलिब्रेशन पूर्ण</string>
-    <string name="calibration_complete_hint">आपकी निजी सीमाएँ सहेज ली गई हैं। सेटिंग्स से कभी भी दोबारा कैलिब्रेशन चला सकते हैं।</string>
+    <string name="calibration_complete_hint">आपकी निजी सीमाएँ सहेज ली गई हैं। होम स्क्रीन से कभी भी दोबारा कैलिब्रेशन चला सकते हैं।</string>
     <string name="calibration_simulate_complete">सिम्युलेशन पूर्ण</string>
     <string name="calibration_hand_size">हाथ का आकार</string>
     <string name="calibration_pinch_distance">पिंच दूरी</string>
@@ -194,11 +196,12 @@
     <string name="gaze_calibration_ready_title">जब आप तैयार हों</string>
     <string name="gaze_calibration_ready_body">आराम से बैठें, फ़ोन को सामान्य दूरी पर रखें और %2$d में से बिंदु %1$d को देखें। स्थिर होने पर स्टार्ट टैप करें — सत्र अपने आप शुरू नहीं होता।</string>
     <string name="gaze_calibration_start_button">कैलिब्रेशन शुरू करें</string>
-    <string name="gaze_calibration_quality">फ़िट गुणवत्ता: स्क्रीन त्रुटि लगभग %1$d%% (कम बेहतर है)</string>
+    <string name="gaze_calibration_quality">फ़िट त्रुटि: लगभग %1$d%% स्क्रीन (8%% से कम बढ़िया है)</string>
     <string name="gaze_calibration_look_at">हाइलाइट किए गए बिंदु को देखें (%1$d/%2$d)</string>
     <string name="gaze_calibration_hold_still">नज़र एकत्र की जा रही है… आँखें बिंदु पर स्थिर रखें</string>
     <string name="gaze_calibration_retry">दोबारा कोशिश करें</string>
     <string name="gaze_calibration_restart">कैलिब्रेशन फिर से शुरू करें</string>
+    <string name="gaze_calibration_clear">सहेजा गया कैलिब्रेशन हटाएँ</string>
     <string name="gaze_calibration_need_eye_tracking">आई ट्रैकिंग चालू नहीं है। सेटिंग्स में \"आई इज़ माउस\" चालू करें, फिर कैलिब्रेशन चलाएँ।</string>
     <string name="gaze_calibration_go_back">वापस जाएँ</string>
     <string name="gaze_calibration_calibrated">कैलिब्रेटेड ✓ — दोबारा चलाने के लिए टैप करें</string>
@@ -217,7 +220,7 @@
     <string name="notification_text_waiting">कैमरे की प्रतीक्षा में</string>
     <string name="notification_text_paused">हैंड ट्रैकिंग रुकी हुई है</string>
     <string name="notification_action_pause">रोकें</string>
-    <string name="notification_action_resume">फिर से शुरू करें</string>
+    <string name="notification_action_resume">चालू करें</string>
     <string name="notification_action_stop">बंद करें</string>
     <string name="notification_text_thermal">गर्मी के कारण प्रदर्शन कम किया गया</string>
     <string name="notification_text_thermal_critical">रुका हुआ — डिवाइस ज़्यादा गरम है</string>
@@ -238,8 +241,8 @@
     <string name="debug_camera_preview_desc">हैंड ट्रैकिंग स्केलेटन ओवरले के साथ लाइव कैमरा पूर्वावलोकन</string>
     <string name="debug_engine_state_label">स्थिति: %s</string>
     <string name="debug_pose_label">पोज़: %s</string>
-    <string name="debug_guard_failures_label">बरामद विफलताएँ: %1$d</string>
-    <string name="debug_guard_failures_none">कोई बरामद विफलता नहीं</string>
+    <string name="debug_guard_failures_label">सुरक्षा विफलताएँ: %1$d</string>
+    <string name="debug_guard_failures_none">कोई सुरक्षा विफलता नहीं</string>
     <string name="debug_gesture_label_desc">वर्तमान में पहचाना गया जेस्चर नाम</string>
 
     <!-- Common -->
@@ -251,7 +254,7 @@
 
     <!-- Accessibility Service -->
     <string name="accessibility_service_name">AirControl</string>
-    <string name="accessibility_service_description">AirControl हैंड ट्रैकिंग के आधार पर आपकी ओर से जेस्चर करता है। इससे स्क्रीन छुए बिना स्क्रॉल, नेविगेशन और कर्सर नियंत्रण संभव होता है। कोई विंडो सामग्री नहीं पढ़ी जाती।</string>
+    <string name="accessibility_service_description">AirControl हैंड ट्रैकिंग के आधार पर आपकी ओर से जेस्चर करता है। सामान्य पॉइंटर जैसा अनुभव देने के लिए यह कर्सर के नीचे सीमित UI मेटाडेटा (विंडो की सीमाएँ, पैकेज नाम, चाइल्ड काउंट, क्लिक/संपादन योग्य स्थिति और समर्थित क्लिक क्रियाएँ) तथा सॉफ्ट कीबोर्ड की सीमाएँ डिवाइस पर ही पढ़ सकता है। कुछ भी रिकॉर्ड या प्रसारित नहीं होता।</string>
 
     <!-- Error toasts -->
     <string name="injection_failed_toast">AirControl जेस्चर ट्रैकिंग शुरू करने में विफल। कृपया एक्सेसिबिलिटी सेवा अक्षम करके दोबारा सक्षम करें।</string>
@@ -264,7 +267,7 @@
     <string name="settings_status_pill_subtitle">आर्म्ड/डिसआर्म्ड संकेतक दिखाएँ</string>
     <string name="settings_battery_saver_subtitle">बैटरी बचाने हेतु निष्क्रिय होने पर FPS घटाएँ</string>
     <string name="settings_start_on_boot_subtitle">रीबूट के बाद Android को आपके टैप की आवश्यकता होती है: AirControl कैमरा अपने आप शुरू करने के बजाय फिर से शुरू करने की सूचना दिखाता है</string>
-    <string name="settings_analysis_fps_eye_cap_note">आई ट्रैकिंग मोड विश्लेषण को 20 FPS पर सीमित करता है (बैटरी और गर्मी), भले ही ज़्यादा मान चुना हो</string>
+    <string name="settings_analysis_fps_eye_cap_note">आई ट्रैकिंग मोड विश्लेषण को 30 FPS पर सीमित करता है (बैटरी और गर्मी), भले ही ज़्यादा मान चुना हो</string>
     <string name="home_warning_notifications_title_v2">सूचनाएँ (वैकल्पिक)</string>
     <string name="home_accessibility_connecting_title">एक्सेसिबिलिटी सेवा कनेक्ट हो रही है…</string>
     <string name="home_accessibility_connecting_message">AirControl Android सेटिंग्स में सक्षम है और उसकी सेवा कनेक्ट हो रही है — इसमें आमतौर पर कुछ सेकंड लगते हैं। कोई कार्रवाई आवश्यक नहीं।</string>
@@ -278,7 +281,9 @@
     <string name="custom_gestures_recording">रिकॉर्ड हो रहा है… आकार स्थिर रखें</string>
     <string name="custom_gestures_recorded">✓ आकार रिकॉर्ड हुआ — दोबारा रिकॉर्ड करने के लिए टैप करें</string>
     <string name="custom_gestures_record_failed">स्थिर हाथ कैप्चर नहीं हो सका — पूरा हाथ अच्छी रोशनी में फ्रेम में रखें, फिर दोबारा प्रयास करें।</string>
-    <string name="custom_gestures_record_will_use">यह जेस्चर रिकॉर्ड किए गए आकार का उपयोग करेगा (ऊपर दिए पोज़ विकल्प अनदेखे रहेंगे)।</string>
+    <string name="custom_gestures_record_will_use">यह जेस्चर रिकॉर्ड किए गए आकार का उपयोग करेगा (पोज़ और दिशा विकल्प छिपाए गए हैं)।</string>
+    <string name="custom_gestures_clear_shape">रिकॉर्ड आकार हटाएं</string>
+    <string name="custom_gestures_limit_reached">अधिकतम 50 कस्टम जेस्चर की सीमा पूरी हो गई। नया जोड़ने के लिए एक हटाएं।</string>
     <string name="settings_section_native_hid">प्रायोगिक</string>
     <string name="settings_native_hid_title">नेटिव HID माउस (ब्लूटूथ)</string>
     <string name="settings_native_hid_subtitle">ब्लूटूथ HID के ज़रिए बाहरी PC, Mac, टैबलेट या स्मार्ट TV के लिए अपने फ़ोन को वायरलेस एयर-माउस के रूप में उपयोग करें। कनेक्टेड PC/TV अपना नेटिव कर्सर दिखाता है।</string>
@@ -286,7 +291,7 @@
     <string name="settings_native_hid_env">Android API %1$d · HID API %2$s</string>
     <string name="settings_native_hid_api_available">उपलब्ध</string>
     <string name="settings_native_hid_api_unavailable">अनुपलब्ध</string>
-    <string name="settings_native_hid_connected_hint">कनेक्टेड — हार्डवेयर कर्सर परीक्षण आवश्यक: रिसीवर की अपनी स्क्रीन देखें (Jskair कुछ नहीं बनाता)।</string>
+    <string name="settings_native_hid_connected_hint">कनेक्टेड — हार्डवेयर कर्सर परीक्षण आवश्यक: रिसीवर की अपनी स्क्रीन देखें (AirControl स्क्रीन पर कुछ ड्रॉ नहीं करता)।</string>
     <string name="settings_native_hid_howto">1) Android ब्लूटूथ सेटिंग्स में इस डिवाइस को रिसीवर फ़ोन/टैबलेट से पेयर करें। 2) पेयर किए गए डिवाइस रिफ्रेश करें टैप करें। 3) रिसीवर के आगे कनेक्ट टैप करें। 4) अपना खुला हाथ हिलाएँ — रिसीवर का नेटिव कर्सर हिलता है।</string>
     <string name="settings_native_hid_open_bt">ब्लूटूथ सेटिंग्स</string>
     <string name="settings_native_hid_refresh_hosts">पेयर किए गए डिवाइस रिफ्रेश करें</string>
@@ -302,7 +307,7 @@
     <string name="settings_swipe_open_palm">स्वाइप के लिए खुली हथेली आवश्यक</string>
     <string name="settings_swipe_open_palm_subtitle">सीधे खुले हाथ की स्वाइप ही पेज स्क्रॉल करती है, जिससे पॉइंटर हिलाने पर गलती से स्क्रॉल नहीं होता। इशारा करते समय स्वाइप हेतु बंद करें।</string>
     <string name="settings_invert_scroll">स्क्रॉल दिशा उलटें</string>
-    <string name="settings_invert_scroll_subtitle">प्राकृतिक स्क्रॉल बनाम पारंपरिक कंटेंट पुल के लिए स्वाइप दिशा उलटें</string>
+    <string name="settings_invert_scroll_subtitle">प्राकृतिक बनाम पारंपरिक स्क्रॉलिंग के लिए स्वाइप दिशा उलटें</string>
     <string name="settings_sit_back_mode">सिट-बैक मोड</string>
     <string name="settings_sit_back_mode_subtitle">हाथ ऊपर उठाए बिना पूरी स्क्रीन तक पहुँचें</string>
     <string name="settings_reduced_motion">कम एनिमेशन</string>
@@ -408,7 +413,7 @@
     <string name="block_reason_face_lost">चेहरा दिखाई नहीं दे रहा</string>
     <string name="block_reason_blink_too_short">पलक बहुत तेज़ झपकी</string>
     <string name="block_reason_blink_too_long">आँखें बहुत देर बंद रहीं</string>
-    <string name="block_reason_blink_during_movement">आँखें अभी हिल रही हैं</string>
+    <string name="block_reason_blink_during_movement">नज़र स्थिर रखें, फिर पलक झपकाएँ</string>
     <string name="block_reason_waiting_for_gaze_to_settle">नज़र को स्थिर होने दें</string>
     <string name="block_reason_cursor_not_armed">कर्सर अभी तैयार नहीं</string>
     <string name="block_reason_gesture_cooldown">थोड़ा धीमे हों — कूलडाउन जारी है</string>
@@ -419,6 +424,7 @@
     <string name="block_reason_service_unavailable">एक्सेसिबिलिटी सेवा उपलब्ध नहीं</string>
     <string name="block_reason_pinch_moved_too_fast">पिंच करते समय हाथ हिल गया — थोड़ा स्थिर रखें</string>
     <string name="block_reason_protected_screen_blocked">सुरक्षित स्क्रीन: सिस्टम सुरक्षा के कारण जेस्चर अवरुद्ध</string>
+    <string name="block_reason_dwell_content_changed">टैप से पहले स्क्रीन बदल गई — ड्वेल रद्द</string>
     <string name="block_reason_generic">क्रिया अवरुद्ध</string>
 
     <!-- Zero-Latency & Production Enhancements -->
@@ -460,4 +466,86 @@
     <string name="home_diagnostics_subtitle">लाइव FPS टेलीमेट्री, रिस्पॉन्स प्रोफ़ाइल और टैप एरीना</string>
     <string name="settings_advanced_toggle">एडवांस सेटिंग्स</string>
     <string name="settings_advanced_subtitle">GPU एक्सेलेरेशन, पाम-टू-होम, स्क्रॉल नियम और पावर विकल्प</string>
+
+    <!-- Startup error screen -->
+    <string name="error_loading_settings">सहेजी गई सेटिंग्स लोड नहीं हो सकीं। आप दोबारा प्रयास कर सकते हैं या डिफ़ॉल्ट के साथ जारी रख सकते हैं।</string>
+    <string name="action_retry">दोबारा प्रयास करें</string>
+    <string name="action_continue">जारी रखें</string>
+
+    <!-- Animated power button & HUD -->
+    <string name="power_toggle_default_cd">पावर टॉगल</string>
+    <string name="power_state_active">चालू</string>
+    <string name="power_state_paused">रुका हुआ</string>
+    <string name="power_state_off">बंद</string>
+    <string name="hud_dual_hand_lock">डुअल-हैंड लॉक // 2×21-PT</string>
+    <string name="hud_biometric_lock">बायोमेट्रिक लॉक // 21-PT</string>
+    <string name="hud_scanning_field">ऑप्टिकल फ़ील्ड स्कैन हो रहा है</string>
+    <string name="hud_no_target">कोई लक्ष्य नहीं</string>
+    <string name="hud_raise_hands_hint">कैमरे के सामने अपना हाथ उठाएँ</string>
+    <string name="hud_pinch_hands_footer">पिंच निकटता: %1$d%%  •  हाथ: %2$d</string>
+    <string name="hud_last_action">पिछला: %1$s</string>
+    <string name="hud_state_label">स्थिति: %1$s</string>
+
+    <!-- Native HID Mouse state labels -->
+    <string name="hid_state_off">बंद</string>
+    <string name="hid_state_unsupported">असमर्थित</string>
+    <string name="hid_state_available">ब्लूटूथ बंद</string>
+    <string name="hid_state_registering">पंजीकरण हो रहा है…</string>
+    <string name="hid_state_registered">कनेक्ट के लिए तैयार</string>
+    <string name="hid_state_connecting">कनेक्ट हो रहा है…</string>
+    <string name="hid_state_connected">कनेक्टेड</string>
+    <string name="hid_state_error">त्रुटि</string>
+    <string name="status_pill_armed">● सक्रिय</string>
+    <string name="status_pill_arming">◐ तैयार हो रहा</string>
+    <string name="status_pill_standby">○ प्रतीक्षा</string>
+    <string name="status_pill_paused">⏸ रुका</string>
+    <string name="status_pill_action_flash">⚡ %1$s</string>
+    <string name="settings_battery_guard_title">बैकग्राउंड सुरक्षा गाइड</string>
+    <string name="settings_battery_guard_unrestricted">अनरिस्ट्रिक्टेड (बेहतर)</string>
+    <string name="settings_battery_guard_restricted">सीमित — बैकग्राउंड चलाने के लिए टैप करें</string>
+    <string name="oem_battery_hint_samsung">Samsung One UI: बैटरी → Unrestricted चुनें और AirControl को Never sleeping apps में जोड़ें।</string>
+    <string name="oem_battery_hint_xiaomi">Xiaomi HyperOS/MIUI: Autostart चालू करें और बैटरी सेवर को No restrictions रखें।</string>
+    <string name="oem_battery_hint_vivo">Vivo: बैकग्राउंड पावर अनुमति दें और Autostart चालू करें।</string>
+    <string name="oem_battery_hint_oppo">Oppo/Realme: बैकग्राउंड गतिविधि अनुमति दें और Auto-launch चालू करें।</string>
+    <string name="oem_battery_hint_oneplus">OnePlus: बैटरी ऑप्टिमाइज़ेशन बंद (Don\'t optimize) करें और बैकग्राउंड अनुमति दें।</string>
+    <string name="oem_battery_hint_generic">बैकग्राउंड में भरोसेमंद ट्रैकिंग के लिए AirControl की बैटरी सेटिंग Unrestricted रखें।</string>
+    <string name="settings_export_diagnostics">डायग्नोस्टिक रिपोर्ट शेयर करें</string>
+    <string name="settings_export_diagnostics_subtitle">ऑफ़लाइन FPS, लेटेंसी, डेलिगेट और स्टेज लॉग शेयर करें (बिना इंटरनेट)</string>
+    <string name="diagnostic_share_failed">डायग्नोस्टिक रिपोर्ट के लिए शेयर शीट नहीं खुल सकी</string>
+    <string name="settings_fps_battery_saver_note">बैटरी सेवर विश्लेषण दर को 15 FPS तक सीमित करता है</string>
+    <string name="calibration_done_button">पूर्ण</string>
+    <string name="gesture_trigger_swipe_left">बाएँ स्वाइप</string>
+    <string name="gesture_trigger_swipe_right">दाएँ स्वाइप</string>
+    <string name="gesture_trigger_swipe_up">ऊपर स्वाइप</string>
+    <string name="gesture_trigger_swipe_down">नीचे स्वाइप</string>
+    <string name="gesture_trigger_pose_pinch">पिंच</string>
+    <string name="gesture_trigger_pose_pointing">उँगली दिखाना</string>
+    <string name="gesture_trigger_pose_victory">विक्ट्री</string>
+    <string name="gesture_trigger_pose_thumb_up">अंगूठा ऊपर</string>
+    <string name="gesture_trigger_pose_thumb_down">अंगूठा नीचे</string>
+    <string name="gesture_trigger_pose_three_fingers">तीन उँगलियाँ</string>
+    <string name="gesture_trigger_pose_pinch_hold">पिंच होल्ड (ड्रैग)</string>
+    <string name="gesture_trigger_palm_home">हथेली (होल्ड)</string>
+    <string name="home_thermal_warning_title">फ़ोन गर्म हो रहा है</string>
+    <string name="home_thermal_warning_moderate">फ़ोन को ठंडा रखने के लिए फ्रेम रेट कम किया गया है।</string>
+    <string name="home_thermal_warning_severe">तापमान सामान्य होने तक लो-पावर मोड (10 FPS) चालू है।</string>
+    <string name="home_thermal_warning_critical">फ़ोन ठंडा होने के लिए ट्रैकिंग रोकी गई है। यह अपने आप शुरू होगी।</string>
+    <string name="uptime_seconds">%1$dसे</string>
+    <string name="uptime_minutes_seconds">%1$dमि %2$dसे</string>
+    <string name="uptime_hours_minutes">%1$dघं %2$dमि</string>
+    <string name="gaze_calibration_clear_title">गेज़ कैलिब्रेशन रीसेट करें?</string>
+    <string name="gaze_calibration_clear_body">इससे आपका सहेजा गया आई-ट्रैकिंग मॉडल हट जाएगा और डिफ़ॉल्ट गेज़ मैपिंग लागू होगी।</string>
+    <string name="gaze_calibration_clear_confirm">रीसेट करें</string>
+    <string name="hud_hand_left">बायाँ</string>
+    <string name="hud_hand_right">दायाँ</string>
+    <string name="hud_hand_generic">हाथ</string>
+    <string name="hud_tag_ptr">[PTR]</string>
+    <string name="hud_tag_hold">[होल्ड]</string>
+    <string name="calibration_unmeasured">—</string>
+    <string name="status_pill_eye_active">● आँख सक्रिय</string>
+    <string name="gaze_calibration_head_still_tip">सिर स्थिर रखें — केवल आँखें घुमाएँ।</string>
+    <string name="settings_hand_only_note">केवल हाथ ट्रैकिंग के लिए</string>
+    <string name="settings_blink_window_dynamic_subtitle">%1$d ms से %2$d ms की पलक क्लिक करेगी (कम = तेज़, ज़्यादा = गलत क्लिक कम)</string>
+    <string name="home_open_gaze_calibration">आई ट्रैकिंग कैलिब्रेट करें</string>
+    <string name="home_eye_mode_no_hand">आई कर्सर सक्रिय · जेस्चर के लिए हाथ दिखाएँ</string>
 </resources>

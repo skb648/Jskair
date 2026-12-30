@@ -66,14 +66,10 @@ private fun measure(name: String, frames: Int = FRAMES, body: (Int) -> Unit): Me
     }
     val gcDuring = gcCount() - gc0
     val m = Measured(ns.sortedArray()[REPEATS / 2], bytes.sortedArray()[REPEATS / 2], gcDuring)
+    val kbPer1000 = (m.bytesPerFrame * 1000L) / 1024L
     println(
-        "%-26s %10.1f ns/frame  %8d B/frame   %5d x1000f %6d KB   gc+%d"
-            .format(name, m.nsPerFrame, m.bytesPerFrame, (m.nsPerFrame * 1000 / 1000).toInt(), 0, gcDuring)
-            .replace("    0 KB", "")
-            .let { s ->
-                val mb = m.bytesPerFrame * 1000 / 1_048_576.0
-                if (mb >= 0.01) "%s  (%.2f MB per 1000 frames)".format(s, mb) else s
-            }
+        "%-46s %10.1f ns/frame  %8d B/frame  %6.2f ms/1000f  %6d KB/1000f  gc+%d"
+            .format(name, m.nsPerFrame, m.bytesPerFrame, m.nsPerFrame / 1_000.0, kbPer1000, gcDuring)
     )
     return m
 }
@@ -87,19 +83,15 @@ private fun measure(name: String, frames: Int = FRAMES, body: (Int) -> Unit): Me
 private fun sourceLandmarksAt(step: Int): List<FaceLandmark> {
     val shift = (0.010f + 0.004f * sin(step * 0.11)).toFloat()
     val landmarks = MutableList(478) { i ->
-        // A face-shaped ellipsoid: index determines a position around the head so that
-        // no two of the landmarks the stages read land on top of each other (a
-        // degenerate fixture would measure the NaN/short-circuit path instead).
         val row = i / 32
         val col = i % 32
         val u = (col / 31f - 0.5f) * 0.62f
         val v = (row / 14f - 0.5f) * 0.66f
         FaceLandmark(0.5f + u, 0.5f + v, -(u * u + v * v) * 0.3f)
     }
-    fillEye(landmarks, CanonicalEyes.LEFT, (0.68f to 0.50f) to (0.80f to 0.50f), shift)
-    fillEye(landmarks, CanonicalEyes.RIGHT, (0.20f to 0.50f) to (0.32f to 0.50f), -shift)
-    // The three pose landmarks get the layout the repository's own HeadPoseEstimatorTest
-    // uses, so the estimator takes its real fallback branch instead of bailing out.
+    // Both eyes shift together toward viewer right (+x in canonical frame, mirrored below).
+    fillEye(landmarks, CanonicalEyes.LEFT, (0.80f to 0.50f) to (0.68f to 0.50f), -shift)
+    fillEye(landmarks, CanonicalEyes.RIGHT, (0.20f to 0.50f) to (0.32f to 0.50f), shift)
     landmarks[1] = FaceLandmark(0.50f, 0.50f, 0f)
     landmarks[10] = FaceLandmark(0.50f, 0.25f, 0f)
     landmarks[152] = FaceLandmark(0.50f, 0.75f, 0f)
@@ -143,22 +135,24 @@ private fun fillEye(
     val (outer, inner) = corners
     val dx = inner.first - outer.first
     val dy = inner.second - outer.second
-    val nx = -dy
-    val ny = dx
+    val len = kotlin.math.hypot(dx.toDouble(), dy.toDouble()).toFloat()
+    val nx = if (len > 0f) -dy / len else 0f
+    val ny = if (len > 0f) dx / len else 1f
+    val halfLid = len * 0.18f
     fun point(t: Float, n: Float) = FaceLandmark(outer.first + dx * t + nx * n, outer.second + dy * t + ny * n, 0f)
     lm[d.outerCorner] = FaceLandmark(outer.first, outer.second, 0f)
     lm[d.innerCorner] = FaceLandmark(inner.first, inner.second, 0f)
-    lm[d.upperOuter] = point(0.18f, -0.025f)
-    lm[d.upperInner] = point(0.82f, -0.025f)
-    lm[d.lowerInner] = point(0.82f, 0.025f)
-    lm[d.lowerOuter] = point(0.18f, 0.025f)
+    lm[d.upperOuter] = point(0.18f, -halfLid)
+    lm[d.upperInner] = point(0.82f, -halfLid)
+    lm[d.lowerInner] = point(0.82f, halfLid)
+    lm[d.lowerOuter] = point(0.18f, halfLid)
     val irisT = (0.50f + irisShift).coerceIn(0.10f, 0.90f)
     val irisCenter = point(irisT, 0f)
     lm[d.irisCenter] = irisCenter
-    lm[d.irisRing[0]] = point(irisT + 0.018f, 0f)
-    lm[d.irisRing[1]] = point(irisT, -0.018f)
-    lm[d.irisRing[2]] = point(irisT - 0.018f, 0f)
-    lm[d.irisRing[3]] = point(irisT, 0.018f)
+    lm[d.irisRing[0]] = FaceLandmark(irisCenter.x + 0.018f, irisCenter.y, 0f)
+    lm[d.irisRing[1]] = FaceLandmark(irisCenter.x, irisCenter.y - 0.018f, 0f)
+    lm[d.irisRing[2]] = FaceLandmark(irisCenter.x - 0.018f, irisCenter.y, 0f)
+    lm[d.irisRing[3]] = FaceLandmark(irisCenter.x, irisCenter.y + 0.018f, 0f)
 }
 
 private fun poseOf(frame: FaceLandmarkFrame, features: BinocularEyeFeatures?): HeadPoseEstimate? =
@@ -177,9 +171,6 @@ fun main() {
         val p = poses[i]
         extracted[i]?.let { e -> p?.let { HeadPoseNormalizer.normalize(e, it) } }
     }
-    val vectors = Array(FRAMES) { i -> normalized[i]?.let(GazeCalibrationFeatureVectorBuilder::from) }
-    val raws = Array(FRAMES) { i -> extracted[i]?.let(RawIrisGazeExtractor::from) }
-
     var sink = 0.0
 
     run {
@@ -191,7 +182,7 @@ fun main() {
             "fixture check: features=${ex != null} valid=${ex?.isValid} " +
                 "leftEye=${ex?.left != null} rightEye=${ex?.right != null} " +
                 "pose=${po?.source} poseValid=${po?.isValid} eyeScale=${po?.faceScalePx} " +
-                "raw=${raw != null} h=${raw?.h} v=${raw?.v} eyeQ=${raw?.eyeQuality}"
+                "raw=${raw != null} eyesUsed=${raw?.eyesUsed} h=${raw?.h} v=${raw?.v} eyeQ=${raw?.eyeQuality} ear=${raw?.eyeOpenness}"
         )
         println()
     }
@@ -202,8 +193,6 @@ fun main() {
         sink += mapped.size.toDouble() + mapped[i % 478].x
     }
     measure("frame materialisation (slot fill: 25 used)") { i ->
-        // Same source list as the legacy row above: only the production fill is measured, not the
-        // fixture construction. Two rows, one input, so the difference is the change itself.
         val f = checkNotNull(
             FaceLandmarkFrame.fromReader(
                 frameId = i.toLong(),
@@ -220,21 +209,28 @@ fun main() {
             FaceLandmarkSlots.USED_INDICES.size.toDouble()
     }
     measure("EyeFeatureExtractor.extract") { i ->
-        val f = extracted[i % FRAMES]
-        sink += (f?.let { abs(it.left!!.irisAlongAxis.toDouble()) + abs(it.right!!.irisAlongAxis.toDouble()) } ?: 0.0)
+        val f = EyeFeatureExtractor.extract(frames[i % FRAMES])
+        sink += abs(f.left?.irisAlongAxis?.toDouble() ?: 0.0) + abs(f.right?.irisAlongAxis?.toDouble() ?: 0.0)
     }
     measure("HeadPoseEstimator.estimate") { i ->
-        val p = poses[i % FRAMES]
+        val k = i % FRAMES
+        val p = poseOf(frames[k], extracted[k])
         sink += p?.let { abs(it.yawDeg.toDouble()) + abs(it.pitchDeg.toDouble()) } ?: 0.0
     }
     measure("HeadPoseNormalizer.normalize") { i ->
-        sink += normalized[i % FRAMES]?.let { abs(it.pose.faceScalePx.toDouble()) } ?: 0.0
+        val k = i % FRAMES
+        val e = extracted[k]
+        val p = poses[k]
+        val n = if (e != null && p != null) HeadPoseNormalizer.normalize(e, p) else null
+        sink += n?.let { abs(it.pose.faceScalePx.toDouble()) } ?: 0.0
     }
     measure("feature vector builder") { i ->
-        sink += vectors[i % FRAMES]?.let { v -> (0 until v.values.size).sumOf { v.values[it].toDouble() } } ?: 0.0
+        val v = normalized[i % FRAMES]?.let(GazeCalibrationFeatureVectorBuilder::from)
+        sink += v?.let { vec -> (0 until vec.values.size).sumOf { vec.values[it].toDouble() } } ?: 0.0
     }
     measure("RawIrisGazeExtractor.from") { i ->
-        sink += raws[i % FRAMES]?.let { abs(it.h.toDouble()) + abs(it.v.toDouble()) } ?: 0.0
+        val r = extracted[i % FRAMES]?.let(RawIrisGazeExtractor::from)
+        sink += r?.let { abs(it.h.toDouble()) + abs(it.v.toDouble()) } ?: 0.0
     }
 
     val uncertainty = GazeUncertainty(
@@ -246,6 +242,7 @@ fun main() {
         poseValid = true,
         modelQuality = 0.9f,
         modelAbsent = false,
+        eyesUsed = 2,
     )
     measure("GazeEligibilityPolicy.evaluate") { _ ->
         val d = GazeEligibilityPolicy.evaluate(uncertainty)
@@ -253,21 +250,24 @@ fun main() {
     }
 
     val jump = GazeJumpPolicy()
+    var ts = 1L
     measure("GazeJumpPolicy.evaluate") { i ->
+        ts += 41L
         val x = 0.5f + 0.02f * sin(i * 0.3f)
-        val d = jump.evaluate(x, 0.5f, x - 0.5f, 0.001f)
+        val d = jump.evaluate(x, 0.5f, x - 0.5f, 0.001f, timestampMs = ts)
         sink += abs(d.x.toDouble())
     }
 
     println()
     measure("whole eye stage (extract->target)") { i ->
+        ts += 41L
         val k = i % FRAMES
         val f = frames[k]
         val ex = EyeFeatureExtractor.extract(f)
         val po = poseOf(f, ex)
-        val nv = ex?.let { e -> po?.let { HeadPoseNormalizer.normalize(e, it) } }
+        val nv = po?.let { HeadPoseNormalizer.normalize(ex, it) }
         val fv = nv?.let(GazeCalibrationFeatureVectorBuilder::from)
-        val raw = ex?.let(RawIrisGazeExtractor::from)
+        val raw = RawIrisGazeExtractor.from(ex)
         val u = GazeUncertainty(
             faceDetected = true,
             eyeQuality = raw?.eyeQuality ?: 0f,
@@ -277,9 +277,11 @@ fun main() {
             poseValid = po?.isValid == true,
             modelQuality = 0.9f,
             modelAbsent = fv == null,
+            eyesUsed = raw?.eyesUsed ?: 0,
+            rollDeg = po?.rollDeg,
         )
         val el = GazeEligibilityPolicy.evaluate(u)
-        val j = raw?.let { jump.evaluate(0.5f, 0.5f, it.signedTravelX, it.signedTravelY) }
+        val j = raw?.let { jump.evaluate(0.5f, 0.5f, it.signedTravelX, it.signedTravelY, timestampMs = ts) }
         sink += (raw?.h ?: 0f).toDouble() + (j?.y ?: 0f).toDouble() +
             (fv?.values?.firstOrNull()?.toDouble() ?: 0.0) +
             (if (el.eligibility == GazeEligibility.NOTHING) 1.0 else 0.0)

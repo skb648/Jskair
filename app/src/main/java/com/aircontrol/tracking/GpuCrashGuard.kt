@@ -22,15 +22,27 @@ internal class GpuCrashGuard(context: Context, private val key: String) {
     @Volatile private var pending = false
 
     val isBlocked: Boolean
-        get() = prefs?.getBoolean("${key}_blocked", false) == true
+        get() = prefs?.getBoolean("${key}_blocked", false) == true &&
+            prefs.getInt("${key}_blocked_version", -1) == com.aircontrol.BuildConfig.VERSION_CODE
 
     /** Returns true if a GPU attempt is allowed now. */
     fun beforeGpuAttempt(): Boolean {
         val p = prefs ?: return false
-        if (p.getBoolean("${key}_blocked", false)) return false
+        if (p.getBoolean("${key}_blocked", false)) {
+            val blockedVer = p.getInt("${key}_blocked_version", -1)
+            if (blockedVer == com.aircontrol.BuildConfig.VERSION_CODE) {
+                return false
+            }
+            // App was updated since the block; allow a fresh attempt.
+            p.edit().putBoolean("${key}_blocked", false).putBoolean("${key}_pending", false).commit()
+        }
         if (p.getBoolean("${key}_pending", false)) {
-            Timber.w("GPU delegate for %s crashed the app last time; using CPU from now on", key)
-            p.edit().putBoolean("${key}_blocked", true).putBoolean("${key}_pending", false).commit()
+            Timber.w("GPU delegate for %s crashed the app last time; using CPU for this version", key)
+            p.edit()
+                .putBoolean("${key}_blocked", true)
+                .putInt("${key}_blocked_version", com.aircontrol.BuildConfig.VERSION_CODE)
+                .putBoolean("${key}_pending", false)
+                .commit()
             return false
         }
         results.set(0)
@@ -51,12 +63,16 @@ internal class GpuCrashGuard(context: Context, private val key: String) {
 
     fun markFailed() {
         pending = false
-        prefs?.edit()?.putBoolean("${key}_blocked", true)?.putBoolean("${key}_pending", false)?.apply()
+        prefs?.edit()
+            ?.putBoolean("${key}_blocked", true)
+            ?.putInt("${key}_blocked_version", com.aircontrol.BuildConfig.VERSION_CODE)
+            ?.putBoolean("${key}_pending", false)
+            ?.commit()
     }
 
     private fun clearPending() {
         pending = false
-        prefs?.edit()?.putBoolean("${key}_pending", false)?.apply()
+        prefs?.edit()?.putBoolean("${key}_pending", false)?.commit()
     }
 
     companion object {

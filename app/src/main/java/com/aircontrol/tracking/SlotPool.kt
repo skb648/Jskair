@@ -1,5 +1,8 @@
 package com.aircontrol.tracking
 
+import java.util.Collections
+import java.util.IdentityHashMap
+
 /**
  * Fixed-capacity, non-blocking pool for resources that may be held by an
  * asynchronous consumer.
@@ -17,7 +20,7 @@ class SlotPool<T : Any>(
     private val lock = Any()
     private val live = ArrayList<T>(capacity)
     private val free = ArrayList<T>(capacity)
-    private val retired = HashSet<T>()
+    private val retired = Collections.newSetFromMap(IdentityHashMap<T, Boolean>())
 
     private var acquiredCount = 0L
     private var refusedCount = 0L
@@ -41,16 +44,23 @@ class SlotPool<T : Any>(
             synchronized(lock) { refusedCount++ }
             return null
         }
-        return synchronized(lock) {
+        var shouldDestroy = false
+        val accepted = synchronized(lock) {
             if (live.size >= capacity) {
                 refusedCount++
-                destroy(created)
-                return null
+                shouldDestroy = true
+                false
+            } else {
+                live += created
+                acquiredCount++
+                true
             }
-            live += created
-            acquiredCount++
-            created
         }
+        if (shouldDestroy) {
+            destroy(created)
+            return null
+        }
+        return if (accepted) created else null
     }
 
     /**

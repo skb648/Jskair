@@ -104,6 +104,7 @@ class HeadPoseEstimatorTest {
         val mirrored = original.copy(
             isFrontCameraMirrored = true,
             landmarks = original.landmarks.map { it.copy(x = 1f - it.x) },
+            facialTransformationMatrix = rotationMatrix(-10f, 4f, 7f),
         )
         val aFeatures = EyeFeatureExtractor.extract(original)
         val bFeatures = EyeFeatureExtractor.extract(mirrored)

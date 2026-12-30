@@ -104,6 +104,15 @@ class GazeEligibilityAndTemporalPolicyTest {
         assertEquals(GazeDiagnostics.RejectionReason.MODEL_REJECTED, d.rejectionReason)
     }
 
+    @Test fun modelQualityAtWorstAcceptedIeee754BoundaryStillActs() {
+        val boundaryQuality = 1f - (0.085 / 0.10).toFloat()
+        val d = GazeEligibilityPolicy.evaluate(
+            uncertainty(modelAbsent = false, modelQuality = boundaryQuality),
+        )
+        assertTrue("boundary quality $boundaryQuality must stay actionable", d.canAct)
+        assertEquals(GazeEligibility.ACTIONABLE, d.eligibility)
+    }
+
     @Test fun goodModelDoesNotLosePointsToNoModel() {
         val without = GazeEligibilityPolicy.evaluate(uncertainty())
         val with = GazeEligibilityPolicy.evaluate(uncertainty(modelAbsent = false, modelQuality = 0.95f))
