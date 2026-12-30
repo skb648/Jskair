@@ -288,7 +288,9 @@
     <string name="custom_gestures_recording">Recording… hold the shape steady</string>
     <string name="custom_gestures_recorded">✓ Shape recorded — tap to record again</string>
     <string name="custom_gestures_record_failed">Could not capture a stable hand — hold your whole hand in frame with good light, then try again.</string>
-    <string name="custom_gestures_record_will_use">This gesture will use the recorded shape (the pose options above are ignored).</string>
+    <string name="custom_gestures_record_will_use">This gesture will use the recorded shape (pose and direction options are hidden).</string>
+    <string name="custom_gestures_clear_shape">Clear recorded shape</string>
+    <string name="custom_gestures_limit_reached">Maximum of 50 custom gestures reached. Delete one to add more.</string>
     <!-- HID POC: Native HID Mouse (experimental). -->
     <string name="settings_section_native_hid">Experimental</string>
     <string name="settings_native_hid_title">Native HID Mouse (Bluetooth)</string>

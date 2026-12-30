@@ -213,6 +213,7 @@ class DynamicGestureDetector(config: GestureEngineConfig) {
 
         if (!input.isDetected) {
             clearWindows(clearShapes = true)
+            arbiter.clearLastPosition()
             swipeDebugRecord(timestampMs, arbiter.decide(timestampMs, evidence = null), null)
             return SwipeResult(detected = false, confidence = 0f, hadEvidence = false)
         }

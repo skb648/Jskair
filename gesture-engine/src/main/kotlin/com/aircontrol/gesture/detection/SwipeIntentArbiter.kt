@@ -428,6 +428,14 @@ class SwipeIntentArbiter(
         return rearmed
     }
 
+    /** Clears stale position anchor on hand loss while keeping cooldown and re-arm state intact. */
+    fun clearLastPosition() {
+        hasLastPosition = false
+        lastPositionXSpans = 0f
+        lastPositionYSpans = 0f
+        lastRearmAtMs = -1L
+    }
+
     /** Full machine reset, as used on [DynamicGestureDetector.reset] and hand loss. */
     fun reset() {
         phase = Phase.NEUTRAL

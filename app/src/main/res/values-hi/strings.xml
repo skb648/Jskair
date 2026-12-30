@@ -281,7 +281,9 @@
     <string name="custom_gestures_recording">रिकॉर्ड हो रहा है… आकार स्थिर रखें</string>
     <string name="custom_gestures_recorded">✓ आकार रिकॉर्ड हुआ — दोबारा रिकॉर्ड करने के लिए टैप करें</string>
     <string name="custom_gestures_record_failed">स्थिर हाथ कैप्चर नहीं हो सका — पूरा हाथ अच्छी रोशनी में फ्रेम में रखें, फिर दोबारा प्रयास करें।</string>
-    <string name="custom_gestures_record_will_use">यह जेस्चर रिकॉर्ड किए गए आकार का उपयोग करेगा (ऊपर दिए पोज़ विकल्प अनदेखे रहेंगे)।</string>
+    <string name="custom_gestures_record_will_use">यह जेस्चर रिकॉर्ड किए गए आकार का उपयोग करेगा (पोज़ और दिशा विकल्प छिपाए गए हैं)।</string>
+    <string name="custom_gestures_clear_shape">रिकॉर्ड आकार हटाएं</string>
+    <string name="custom_gestures_limit_reached">अधिकतम 50 कस्टम जेस्चर की सीमा पूरी हो गई। नया जोड़ने के लिए एक हटाएं।</string>
     <string name="settings_section_native_hid">प्रायोगिक</string>
     <string name="settings_native_hid_title">नेटिव HID माउस (ब्लूटूथ)</string>
     <string name="settings_native_hid_subtitle">ब्लूटूथ HID के ज़रिए बाहरी PC, Mac, टैबलेट या स्मार्ट TV के लिए अपने फ़ोन को वायरलेस एयर-माउस के रूप में उपयोग करें। कनेक्टेड PC/TV अपना नेटिव कर्सर दिखाता है।</string>

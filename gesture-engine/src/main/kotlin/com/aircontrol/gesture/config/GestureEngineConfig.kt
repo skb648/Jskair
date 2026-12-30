@@ -261,7 +261,8 @@ data class GestureEngineConfig(
     fun debounceFramesFor(frameIntervalMs: Long): Int {
         if (frameIntervalMs <= 0L) return poseDebounceFrames.coerceAtLeast(1)
         val computed = kotlin.math.ceil(poseDebounceMs.toFloat() / frameIntervalMs).toInt()
-        return computed.coerceIn(1, poseDebounceFrames)
+        val maxFrames = if (poseDebounceFrames >= 4) maxOf(poseDebounceFrames, 16) else poseDebounceFrames
+        return computed.coerceIn(1, maxFrames)
     }
 
     companion object {

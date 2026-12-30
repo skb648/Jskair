@@ -86,6 +86,11 @@ interface GestureDetector : AutoCloseable {
 
     fun reset()
 
+    /** Suspending reset so Main-thread callers never block via runBlocking on frameMutex. */
+    suspend fun resetSuspending() {
+        reset()
+    }
+
     override fun close() {
         // Default no-op; implementations should clean up engine resources
     }
@@ -239,15 +244,17 @@ class GestureDetectorImpl @Inject constructor() : GestureDetector {
         engine.updateCalibration(handSizeMm, pinchDistanceMm)
     }
 
-    override fun reset() {
-        runBlocking {
-            frameMutex.withLock {
-                engine.reset()
-                resetStateFlows()
-            }
+    override suspend fun resetSuspending() {
+        frameMutex.withLock {
+            engine.reset()
+            resetStateFlows()
         }
         if (debugInstrumentation) clearSwipeDebug()
         Timber.d("Gesture detector reset")
+    }
+
+    override fun reset() {
+        runBlocking { resetSuspending() }
     }
 
     private fun clearSwipeDebug() {

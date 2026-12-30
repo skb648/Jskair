@@ -44,6 +44,7 @@ data class CustomGestureCreatorState(
     val capturedTemplate: CustomGestureTrigger.LandmarkTemplateTrigger? = null,
     val isCapturingTemplate: Boolean = false,
     val templateCaptureFailed: Boolean = false,
+    val limitReached: Boolean = false,
     val isValid: Boolean = false,
     val isSaved: Boolean = false,
 )
@@ -60,6 +61,7 @@ class CustomGestureViewModel @Inject constructor(
     // camera ourselves for the capture; stop it again if we started it and
     // the user did not have gestures enabled.
     private var startedCameraForCapture = false
+    private var resumedCameraForCapture = false
     private var captureJob: kotlinx.coroutines.Job? = null
     private var editingOriginalGesture: CustomGesture? = null
     @Volatile private var preCaptureGesturesEnabled = false
@@ -83,6 +85,12 @@ class CustomGestureViewModel @Inject constructor(
                 cameraServiceManager.stopTracking()
             }
         }
+        if (resumedCameraForCapture) {
+            resumedCameraForCapture = false
+            if (!preCaptureGesturesEnabled) {
+                cameraServiceManager.pauseTracking(systemInitiated = false)
+            }
+        }
     }
 
     val customGestures = settingsRepository.customGestures
@@ -98,6 +106,7 @@ class CustomGestureViewModel @Inject constructor(
     fun updateName(name: String) {
         _creatorState.value = _creatorState.value.copy(
             name = name,
+            limitReached = false,
             isValid = name.isNotBlank(),
         )
     }
@@ -118,7 +127,22 @@ class CustomGestureViewModel @Inject constructor(
         _creatorState.value = _creatorState.value.copy(selectedAction = action)
     }
 
+    fun clearCapturedTemplate() {
+        captureJob?.cancel()
+        captureJob = null
+        releaseCaptureCamera()
+        _creatorState.value = _creatorState.value.copy(
+            capturedTemplate = null,
+            isCapturingTemplate = false,
+            templateCaptureFailed = false,
+            isEditingLandmarkTemplate = false,
+        )
+    }
+
     fun startEditing(gesture: CustomGesture) {
+        captureJob?.cancel()
+        captureJob = null
+        releaseCaptureCamera()
         editingOriginalGesture = gesture
         when (gesture.triggerPose) {
             is CustomGestureTrigger.FingerCount -> {
@@ -131,7 +155,7 @@ class CustomGestureViewModel @Inject constructor(
                     isEditing = true,
                     editingGestureId = gesture.id,
                     isEditingFingerCount = true,
-                    isValid = true,
+                    isValid = gesture.name.isNotBlank(),
                 )
             }
             is CustomGestureTrigger.LandmarkTemplateTrigger -> {
@@ -144,7 +168,7 @@ class CustomGestureViewModel @Inject constructor(
                     isEditing = true,
                     editingGestureId = gesture.id,
                     isEditingLandmarkTemplate = true,
-                    isValid = true,
+                    isValid = gesture.name.isNotBlank(),
                 )
             }
             else -> {
@@ -158,7 +182,7 @@ class CustomGestureViewModel @Inject constructor(
                     isEditing = true,
                     editingGestureId = gesture.id,
                     isEditingFingerCount = false,
-                    isValid = true,
+                    isValid = gesture.name.isNotBlank(),
                 )
             }
         }
@@ -187,11 +211,19 @@ class CustomGestureViewModel @Inject constructor(
             if (!cameraServiceManager.isTracking()) {
                 cameraServiceManager.startTracking()
                 startedCameraForCapture = true
+            } else if (cameraServiceManager.isPaused()) {
+                cameraServiceManager.resumeTracking()
+                resumedCameraForCapture = true
             }
             try {
                 val frames = withTimeoutOrNull(TEMPLATE_CAPTURE_TIMEOUT_MS) {
                     handTracker.handFrames
-                        .filter { it.isDetected && it.landmarks.size >= 21 }
+                        .filter {
+                            it.isDetected &&
+                                it.landmarks.size >= 21 &&
+                                it.confidence.isFinite() &&
+                                it.confidence >= MIN_TEMPLATE_CAPTURE_CONFIDENCE
+                        }
                         .take(TEMPLATE_CAPTURE_FRAMES)
                         .toList()
                 }
@@ -203,7 +235,9 @@ class CustomGestureViewModel @Inject constructor(
                     Timber.w("Template capture failed: only %d usable frames", frames?.size ?: 0)
                     return@launch
                 }
-                val acc = FloatArray(LandmarkTemplate.EXPECTED_DISTANCE_COUNT)
+                val pairCount = LandmarkTemplate.EXPECTED_DISTANCE_COUNT
+                val acc = FloatArray(pairCount)
+                val frameDist = FloatArray(pairCount)
                 var validFrames = 0
                 for (frame in frames) {
                     val lm = frame.landmarks
@@ -218,11 +252,11 @@ class CustomGestureViewModel @Inject constructor(
                             frameValid = false
                             break
                         }
+                        frameDist[i] = d
                     }
                     if (!frameValid) continue
-                    for (i in LandmarkTemplate.TEMPLATE_LANDMARK_PAIRS.indices) {
-                        val (a, b) = LandmarkTemplate.TEMPLATE_LANDMARK_PAIRS[i]
-                        acc[i] += hypot((lm[a].x - lm[b].x) * aspect, lm[a].y - lm[b].y) / handSize
+                    for (i in 0 until pairCount) {
+                        acc[i] += frameDist[i]
                     }
                     validFrames++
                 }
@@ -242,8 +276,11 @@ class CustomGestureViewModel @Inject constructor(
                     )
                     return@launch
                 }
+                // Match CustomGesture.id on edit or seed the ID used on create so
+                // ActionDispatcher (which matches CustomGesture.id == event.gestureId) finds it.
+                val templateGestureId = _creatorState.value.editingGestureId ?: UUID.randomUUID().toString()
                 val template = LandmarkTemplate(
-                    gestureId = UUID.randomUUID().toString(),
+                    gestureId = templateGestureId,
                     name = _creatorState.value.name.trim().ifBlank { "Shape" },
                     normalizedDistances = averaged,
                 )
@@ -261,7 +298,14 @@ class CustomGestureViewModel @Inject constructor(
 
     fun saveGesture() {
         val state = _creatorState.value
-        if (!state.isValid) return
+        val trimmedName = state.name.trim()
+        if (!state.isValid || trimmedName.isEmpty()) return
+
+        if (!state.isEditing && customGestures.value.size >= MAX_CUSTOM_GESTURES) {
+            _creatorState.value = state.copy(limitReached = true)
+            Timber.w("Custom gesture limit reached (%d)", MAX_CUSTOM_GESTURES)
+            return
+        }
 
         val originalGesture = if (state.isEditing && state.editingGestureId != null) {
             editingOriginalGesture?.takeIf { it.id == state.editingGestureId }
@@ -270,7 +314,7 @@ class CustomGestureViewModel @Inject constructor(
             null
         }
 
-        val triggerPose = when {
+        val rawTrigger = when {
             state.capturedTemplate != null -> state.capturedTemplate
             state.isEditingFingerCount && originalGesture?.triggerPose is CustomGestureTrigger.FingerCount ->
                 originalGesture.triggerPose
@@ -282,9 +326,26 @@ class CustomGestureViewModel @Inject constructor(
             )
         }
 
+        val gestureId = when {
+            state.editingGestureId != null -> state.editingGestureId
+            rawTrigger is CustomGestureTrigger.LandmarkTemplateTrigger -> rawTrigger.template.gestureId
+            else -> UUID.randomUUID().toString()
+        }
+
+        val triggerPose = if (rawTrigger is CustomGestureTrigger.LandmarkTemplateTrigger) {
+            CustomGestureTrigger.LandmarkTemplateTrigger(
+                rawTrigger.template.copy(
+                    gestureId = gestureId,
+                    name = trimmedName,
+                ),
+            )
+        } else {
+            rawTrigger
+        }
+
         val gesture = CustomGesture(
-            id = state.editingGestureId ?: UUID.randomUUID().toString(),
-            name = state.name.trim(),
+            id = gestureId,
+            name = trimmedName,
             description = state.description.trim(),
             triggerPose = triggerPose,
             action = state.selectedAction,
@@ -298,7 +359,7 @@ class CustomGestureViewModel @Inject constructor(
                 settingsRepository.addCustomGesture(gesture)
             }
             editingOriginalGesture = null
-            _creatorState.value = _creatorState.value.copy(isSaved = true)
+            _creatorState.value = _creatorState.value.copy(isSaved = true, limitReached = false)
             Timber.i("Custom gesture saved: %s -> %s", gesture.name, gesture.action)
         }
     }
@@ -318,6 +379,8 @@ class CustomGestureViewModel @Inject constructor(
     companion object {
         /** ~2s of usable frames at ~15fps of clean hand detections. */
         private const val TEMPLATE_CAPTURE_FRAMES = 30
-        private const val TEMPLATE_CAPTURE_TIMEOUT_MS = 4_000L
+        private const val TEMPLATE_CAPTURE_TIMEOUT_MS = 10_000L
+        private const val MIN_TEMPLATE_CAPTURE_CONFIDENCE = 0.70f
+        private const val MAX_CUSTOM_GESTURES = 50
     }
 }

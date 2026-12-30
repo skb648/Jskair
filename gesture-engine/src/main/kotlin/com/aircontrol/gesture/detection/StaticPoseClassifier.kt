@@ -316,7 +316,8 @@ class StaticPoseClassifier(config: GestureEngineConfig) {
      */
     fun matchCustomTemplate(input: HandInput): LandmarkTemplate? {
         if (!input.confidence.isFinite() || input.confidence < MIN_TEMPLATE_MATCH_CONFIDENCE) return null
-        if (customTemplates.isEmpty()) return null
+        val templates = customTemplates
+        if (templates.isEmpty()) return null
         if (input.landmarks.size < HandInput.LANDMARK_COUNT) return null
 
         val aspect = input.frameAspectRatio.takeIf { it.isFinite() && it in 0.4f..2.5f } ?: 1f
@@ -338,7 +339,7 @@ class StaticPoseClassifier(config: GestureEngineConfig) {
         var bestError = Float.MAX_VALUE
         var secondError = Float.MAX_VALUE
 
-        for (template in customTemplates) {
+        for (template in templates) {
             if (template.normalizedDistances.size != LandmarkTemplate.EXPECTED_DISTANCE_COUNT) continue
             var totalError = 0f
             var valid = true
@@ -361,7 +362,7 @@ class StaticPoseClassifier(config: GestureEngineConfig) {
         }
 
         if (bestTemplate != null && bestError < LandmarkTemplate.MATCH_TOLERANCE) {
-            val ambiguous = customTemplates.size > 1 &&
+            val ambiguous = templates.size > 1 &&
                 secondError <= bestError * LandmarkTemplate.AMBIGUITY_RATIO
             if (ambiguous) return null
             return bestTemplate

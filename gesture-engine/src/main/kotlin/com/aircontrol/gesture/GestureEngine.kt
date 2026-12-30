@@ -511,7 +511,24 @@ class GestureEngine(
 
     suspend fun processFrameSuspending(input: HandInput) {
         if (secondarySlotTrackId != null) {
-            secondarySlot?.resetSingleSlotOnly()
+            secondarySlot?.let { sec ->
+                if (sec.wasPinching) {
+                    val endX = if (sec.pinchDragUnlocked) sec.lastPalmX else sec.pinchAnchoredX
+                    val endY = if (sec.pinchDragUnlocked) sec.lastPalmY else sec.pinchAnchoredY
+                    emitSemanticEvent(
+                        GestureEvent.Pinch(
+                            PinchPhase.END,
+                            endX,
+                            endY,
+                            input.timestampMs,
+                            sec.pinchAnchoredX,
+                            sec.pinchAnchoredY,
+                            sec.currentVelocity,
+                        ),
+                    )
+                }
+                sec.resetSingleSlotOnly()
+            }
             secondarySlotTrackId = null
             secondarySlotHandedness = Handedness.UNKNOWN
         }
@@ -617,6 +634,8 @@ class GestureEngine(
                 } else if (handStillSinceMs == Long.MIN_VALUE) {
                     handStillSinceMs = timestampMs
                 }
+            } else if (lowConfidence) {
+                handStillSinceMs = Long.MIN_VALUE
             }
         } else {
             prevFrameTimestampMs = Long.MIN_VALUE
@@ -877,7 +896,10 @@ class GestureEngine(
                 }
             }
             PinchState.PINCH_START -> {
-                if (handDegenerate || thumbIndexDistance > exitThreshold) {
+                if (!canEnterPinchPose) {
+                    pinchState = PinchState.IDLE
+                    pinchStateEntryTimeMs = timestampMs
+                } else if (handDegenerate || thumbIndexDistance > exitThreshold) {
                     pinchState = PinchState.HOVER
                     pinchStateEntryTimeMs = timestampMs
                 } else if (timeInState >= config.pinchConfirmMs && allowEntry) {
@@ -885,6 +907,10 @@ class GestureEngine(
                         stateMachine.forceArm(timestampMs)
                         slotEngineState = GestureEngineState.ARMED
                         slotArmingProgress = 1f
+                        if (!isSecondarySlot && !bufferedMode) {
+                            _engineState.value = slotEngineState
+                            _armingProgress.value = slotArmingProgress
+                        }
                         armedSinceMs = timestampMs
                         emitSemanticEvent(GestureEvent.Armed(timestampMs))
                     }
@@ -897,7 +923,7 @@ class GestureEngine(
                 }
             }
             PinchState.PINCH_HOLD -> {
-                if (handDegenerate || thumbIndexDistance > exitThreshold) {
+                if (!canEnterPinchPose || handDegenerate || thumbIndexDistance > exitThreshold) {
                     pinchState = PinchState.PINCH_RELEASE
                     pinchStateEntryTimeMs = timestampMs
                 } else {
